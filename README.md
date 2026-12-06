@@ -17,7 +17,7 @@ Watches shop **sale/outlet pages** (presets: Bergzeit, Bergfreunde, Transa, Bäc
 
 Deals at or above the relevance threshold (default 60) trigger an alert: one grouped Telegram/ntfy message per shop and scan. You're notified again only if the discount grows by 10+ points. Each deal can be dismissed, or tracked with **+ Track**, which adds it to an existing item or as a new item and starts price tracking. Without an AI key, deals are matched to item names by keyword.
 
-The sale-page parser tries embedded JSON first (JSON-LD `StrikethroughPrice`, `__NEXT_DATA__`, `application/json`, `data-product` attributes), then HTML product tiles (`<del>`/`<s>`, `old/strike/uvp/regular` price classes, `-30%` badges). It follows pagination (`?page=N`, configurable) up to *N* pages. If a shop renders its listing only with JavaScript, enable **render JS** for that shop (needs `pip install playwright && playwright install chromium`).
+The sale-page parser tries embedded JSON first (JSON-LD `StrikethroughPrice`, `__NEXT_DATA__`, `application/json`, `data-product` attributes), then HTML product tiles (`<del>`/`<s>`, `old/strike/uvp/regular` price classes, `-30%` badges). It follows pagination (`?page=N`, configurable) up to *N* pages. If a shop renders its listing only with JavaScript, enable **render JS** for that shop (needs `uv sync --extra js && uv run playwright install chromium`).
 
 > The preset URLs could not be verified while this was built. If a shop shows an error or finds 0 deals, open its sale page in your browser and paste the exact URL.
 
@@ -30,15 +30,16 @@ docker compose up -d --build
 
 Open http://localhost:8000. All keys can also be entered in **Settings** in the UI.
 
-Without Docker:
+Without Docker, using [uv](https://docs.astral.sh/uv/) (installs the right Python and all dependencies from `uv.lock`):
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+uv sync                     # add --extra js for the optional Playwright "render JS" mode
+uv run personnal-shopper    # or: uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Tests: `pytest`
+Tests: `uv run pytest`
+
+Add or upgrade dependencies with `uv add <pkg>` / `uv lock --upgrade` and commit `uv.lock`.
 
 ### Telegram setup
 1. Talk to [@BotFather](https://t.me/BotFather) → `/newbot` → copy the token.

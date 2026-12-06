@@ -338,7 +338,7 @@ async def fetch_html(url: str, render_js: bool = False) -> str:
     try:
         from playwright.async_api import async_playwright  # type: ignore
     except ImportError as e:
-        raise RuntimeError("JavaScript rendering needs Playwright: pip install playwright && playwright install chromium") from e
+        raise RuntimeError("JavaScript rendering needs Playwright: uv sync --extra js && uv run playwright install chromium") from e
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         try:

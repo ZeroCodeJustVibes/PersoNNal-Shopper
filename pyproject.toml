@@ -1,3 +1,37 @@
+[project]
+name = "personnal-shopper"
+version = "0.2.0"
+description = "Self-hosted AI personal shopper: shopping list, price tracking, second-hand and sale radar with alerts"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.30",
+    "sqlmodel>=0.0.50",
+    "httpx>=0.27",
+    "selectolax>=1.0",
+    "apscheduler>=3.10,<4",
+    "pydantic-settings>=2.4",
+    "curl-cffi>=0.7", # browser TLS impersonation, helps against bot walls
+]
+
+[project.optional-dependencies]
+# 'render JS' mode for sale pages that load products via JavaScript
+js = ["playwright>=1.45"]
+
+[project.scripts]
+personnal-shopper = "app.main:run"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

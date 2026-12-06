@@ -1,9 +1,0 @@
-fastapi>=0.115,<1
-uvicorn[standard]>=0.30
-sqlmodel>=0.0.50
-httpx>=0.27
-selectolax>=1.0
-APScheduler>=3.10,<4
-pydantic-settings>=2.4
-curl_cffi>=0.7  # optional: browser TLS impersonation, helps against bot walls
-# playwright>=1.45  # optional: 'render JS' mode for sale pages that load products via JavaScript

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PersoNNal Shopper</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛒</text></svg>">
+</head>
+<body>
+  <header>
+    <div class="brand">🛒 PersoNNal Shopper</div>
+    <nav>
+      <a href="#/" data-nav="list">Shopping list</a>
+      <a href="#/review" data-nav="review">Review <span class="badge" id="b-review"></span></a>
+      <a href="#/tracking" data-nav="tracking">Tracking</a>
+      <a href="#/alerts" data-nav="alerts">Alerts <span class="badge" id="b-alerts"></span></a>
+      <a href="#/settings" data-nav="settings">Settings</a>
+    </nav>
+    <div class="status" id="status"></div>
+  </header>
+  <main id="view"><p class="muted">Loading…</p></main>
+  <div id="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

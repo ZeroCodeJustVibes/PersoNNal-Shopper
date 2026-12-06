@@ -1,0 +1,463 @@
+"use strict";
+// PersoNNal Shopper – vanilla JS single page app (no build step).
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const money = (v, cur = "") => (v === null || v === undefined ? "–" : `${Number(v).toLocaleString("de-CH", { maximumFractionDigits: 2, minimumFractionDigits: v % 1 ? 2 : 0 })} ${cur}`.trim());
+const budget = (lo, hi, cur) => (lo == null && hi == null ? "–" : lo == null ? `≤ ${money(hi, cur)}` : hi == null ? `≥ ${money(lo, cur)}` : `${money(lo)} – ${money(hi, cur)}`);
+const ago = (iso) => {
+  if (!iso) return "never";
+  const d = (Date.now() - new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z")) / 1000;
+  if (d < 0) return "in " + Math.round(-d / 60) + " min";
+  if (d < 90) return "just now";
+  if (d < 5400) return Math.round(d / 60) + " min ago";
+  if (d < 172800) return Math.round(d / 3600) + " h ago";
+  return Math.round(d / 86400) + " d ago";
+};
+
+async function api(path, opts = {}) {
+  const res = await fetch("/api" + path, {
+    method: opts.method || (opts.body ? "POST" : "GET"),
+    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).detail || msg; } catch (_) {}
+    toast("⚠️ " + msg);
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+function toast(msg) {
+  const el = document.createElement("div");
+  el.textContent = msg;
+  $("#toast").appendChild(el);
+  setTimeout(() => el.remove(), 4000);
+}
+
+// ------------------------------------------------------------------ routing
+const routes = {
+  "": viewList,
+  review: viewReview,
+  tracking: viewTracking,
+  alerts: viewAlerts,
+  settings: viewSettings,
+  item: viewItem,
+};
+let current = { name: "", arg: null };
+let busy = false;
+let dirtyWhileBusy = false;
+
+async function render() {
+  const [name, arg] = location.hash.replace(/^#\/?/, "").split("/");
+  current = { name: name || "", arg };
+  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === (name || "list")));
+  const fn = routes[current.name] || viewList;
+  busy = true;
+  try { await fn(arg); } finally { busy = false; }
+  refreshStatus();
+}
+window.addEventListener("hashchange", render);
+
+// re-render on server events, but never while the user is typing in a field
+let rerenderTimer = null;
+function scheduleRerender() {
+  clearTimeout(rerenderTimer);
+  rerenderTimer = setTimeout(() => {
+    const ae = document.activeElement;
+    if (ae && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName) && ae.value) { dirtyWhileBusy = true; return; }
+    if (current.name === "settings") return;
+    render();
+  }, 600);
+}
+document.addEventListener("focusout", () => { if (dirtyWhileBusy) { dirtyWhileBusy = false; scheduleRerender(); } });
+
+function connectEvents() {
+  const es = new EventSource("/api/events");
+  es.onmessage = (e) => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === "alert") toast("🔔 " + ev.title);
+    scheduleRerender();
+  };
+}
+
+async function refreshStatus() {
+  try {
+    const s = await api("/status");
+    $("#b-review").textContent = s.pending_reviews || "";
+    $("#b-alerts").textContent = s.unread_alerts || "";
+    $("#status").innerHTML = `
+      <span class="pill ${s.ai ? "on" : "off"}" title="${esc(s.model)}">AI ${s.ai ? "on" : "off"}</span>
+      <span class="pill ${s.notify.length ? "on" : "off"}">${s.notify.length ? "🔔 " + s.notify.join(", ") : "no alerts channel"}</span>
+      <span class="pill" title="every ${s.interval_minutes} min">next check ${s.next_check ? ago(s.next_check) : "–"}</span>`;
+  } catch (_) {}
+}
+
+// ------------------------------------------------------------------ shopping list
+async function viewList() {
+  const items = await api("/items");
+  $("#view").innerHTML = `
+    <h1>Shopping list</h1>
+    <form class="card" id="add-form">
+      <div class="grid cols-4">
+        <label class="span-2">What do you need? *<input name="name" required placeholder="e.g. Cordless drill"></label>
+        <label>Min price<input name="price_min" type="number" step="any" placeholder="0"></label>
+        <label>Max price<input name="price_max" type="number" step="any" placeholder="200"></label>
+        <label class="span-2">What is it for?<textarea name="purpose" placeholder="e.g. occasional DIY, drilling into concrete walls, hanging shelves"></textarea></label>
+        <label class="span-2">Quality expectations<textarea name="quality" placeholder="e.g. mid-range brand, battery system I can reuse, quiet, good warranty"></textarea></label>
+        <label>Region<select name="region"><option>CH</option><option>DE</option><option>AT</option></select></label>
+        <label>Currency<select name="currency"><option>CHF</option><option>EUR</option></select></label>
+        <label class="inline" style="align-self:end"><input type="checkbox" name="allow_used"> Second-hand OK</label>
+        <label>Notes<input name="notes" placeholder="optional"></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" type="submit">Add & research with AI</button>
+        <label class="inline small"><input type="checkbox" name="no_research"> just add (research later)</label>
+      </div>
+    </form>
+    ${items.length ? `<div class="card"><table>
+      <thead><tr><th>Item</th><th>Status</th><th>Budget</th><th>Candidates</th><th class="num">Best price now</th><th></th></tr></thead>
+      <tbody>${items.map(itemRow).join("")}</tbody></table></div>` : `<div class="card empty">Your list is empty. Add the first thing you want to buy above.</div>`}`;
+  const form = $("#add-form");
+  api("/settings").then((st) => {
+    form.region.value = st.default_region.value || "CH";
+    form.currency.value = st.default_currency.value || "CHF";
+  });
+  form.region.addEventListener("change", () => { form.currency.value = form.region.value === "CH" ? "CHF" : "EUR"; });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const body = {
+      name: f.get("name"), purpose: f.get("purpose"), quality: f.get("quality"), notes: f.get("notes"),
+      price_min: f.get("price_min") ? Number(f.get("price_min")) : null,
+      price_max: f.get("price_max") ? Number(f.get("price_max")) : null,
+      region: f.get("region"), currency: f.get("currency"), allow_used: !!f.get("allow_used"),
+      research_now: !f.get("no_research"),
+    };
+    const it = await api("/items", { body });
+    toast(body.research_now ? "Added, researching…" : "Added");
+    location.hash = "#/item/" + it.id;
+  });
+}
+
+function statusPill(it) {
+  const st = it.researching ? "researching" : it.status;
+  return `<span class="pill ${st}">${st === "researching" ? '<span class="spin">⟳</span> ' : ""}${st}</span>`;
+}
+
+function itemRow(it) {
+  return `<tr>
+    <td><a href="#/item/${it.id}"><b>${esc(it.name)}</b></a><div class="muted small">${esc(it.purpose).slice(0, 90)}</div></td>
+    <td>${statusPill(it)} ${it.allow_used ? '<span class="pill used">used ok</span>' : ""}</td>
+    <td class="small">${budget(it.price_min, it.price_max, it.currency)}</td>
+    <td class="small">${it.counts.pending ? `<b>${it.counts.pending} to review</b> · ` : ""}${it.counts.approved} approved · ${it.counts.declined} declined</td>
+    <td class="num">${it.best ? `<b>${money(it.best.price, it.currency)}</b><div class="muted small">${esc(it.best.candidate)} (${it.best.condition})</div>` : "–"}</td>
+    <td class="num"><a href="#/item/${it.id}">open →</a></td></tr>`;
+}
+
+// ------------------------------------------------------------------ item detail
+async function viewItem(id) {
+  const it = await api("/items/" + id);
+  const pending = it.candidates.filter((c) => c.status === "pending");
+  const approved = it.candidates.filter((c) => c.status === "approved");
+  const declined = it.candidates.filter((c) => c.status === "declined");
+  $("#view").innerHTML = `
+    <div class="row between"><h1>${esc(it.name)} ${statusPill(it)}</h1>
+      <div class="row">
+        <button id="edit-item">Edit</button>
+        ${approved.length ? `<button id="check-item">↻ Check prices now</button>` : ""}
+        <select id="item-status" title="Set status">
+          ${["draft", "review", "tracking", "bought", "archived"].map((s) => `<option ${s === it.status ? "selected" : ""}>${s}</option>`).join("")}
+        </select>
+        <button class="bad" id="del-item">Delete</button>
+      </div></div>
+    <div class="card">
+      <div class="grid cols-4 small">
+        <div><div class="muted">For</div>${esc(it.purpose) || "–"}</div>
+        <div><div class="muted">Quality</div>${esc(it.quality) || "–"}</div>
+        <div><div class="muted">Budget</div>${budget(it.price_min, it.price_max, it.currency)}</div>
+        <div><div class="muted">Region / second-hand</div>${esc(it.region)} · ${it.allow_used ? "used OK" : "new only"}</div>
+      </div>
+      ${it.research_summary ? `<div class="advice">${esc(it.research_summary)}</div>` : ""}
+      ${it.last_error ? `<details><summary>Source notes / errors</summary><div class="err">${esc(it.last_error)}</div></details>` : ""}
+      <div class="small muted" style="margin-top:6px">Last price check: ${ago(it.last_checked)}</div>
+    </div>
+    <div id="edit-slot"></div>
+
+    <div class="card">
+      <div class="row"><b>Refine the search</b><span class="muted small">Tell the AI what you liked or didn't – declined products and their reasons are sent along automatically.</span></div>
+      <div class="row" style="margin-top:8px">
+        <input id="feedback" placeholder="e.g. prefer Bosch or Makita, must be brushless, max 1.5 kg" value="${esc(it.feedback)}" style="flex:1">
+        <button class="primary" id="research" ${it.researching ? "disabled" : ""}>${it.researching ? '<span class="spin">⟳</span> Researching…' : (it.candidates.length ? "Search again" : "Start AI research")}</button>
+      </div>
+      <details style="margin-top:6px"><summary>Add a product manually</summary>
+        <div class="row"><input id="m-title" placeholder="Product name, e.g. Makita DDF485Z" style="flex:2">
+        <input id="m-url" placeholder="Shop URL (optional)" style="flex:2"><button id="m-add">Add & track</button></div>
+      </details>
+    </div>
+
+    ${pending.length ? `<h2>To review (${pending.length})</h2>` + pending.map((c) => candCard(c, it)).join("") : ""}
+    ${approved.length ? `<h2>Tracking (${approved.length})</h2>` + approved.map((c) => candCard(c, it)).join("") : ""}
+    ${declined.length ? `<details><summary>Declined (${declined.length})</summary>${declined.map((c) => candCard(c, it)).join("")}</details>` : ""}
+    ${!it.candidates.length && !it.researching ? `<div class="card empty">No candidates yet. Start the AI research above.</div>` : ""}`;
+
+  $("#research").onclick = async () => {
+    await api(`/items/${id}/research`, { body: { feedback: $("#feedback").value } });
+    toast("Research started"); render();
+  };
+  $("#del-item").onclick = async () => {
+    if (!confirm("Delete this item with all candidates and price history?")) return;
+    await api("/items/" + id, { method: "DELETE" }); location.hash = "#/";
+  };
+  $("#item-status").onchange = async (e) => { await api("/items/" + id, { method: "PATCH", body: { status: e.target.value } }); render(); };
+  const chk = $("#check-item");
+  if (chk) chk.onclick = async () => { await api(`/items/${id}/check`, { body: {} }); toast("Checking prices… results appear live"); };
+  $("#m-add").onclick = async () => {
+    const title = $("#m-title").value.trim();
+    if (!title) return;
+    await api(`/items/${id}/candidates`, { body: { title, url: $("#m-url").value.trim(), approve: true } });
+    toast("Added"); render();
+  };
+  $("#edit-item").onclick = () => editItemForm(it);
+  bindCandidateActions(it);
+}
+
+function editItemForm(it) {
+  $("#edit-slot").innerHTML = `<form class="card" id="edit-form"><div class="grid cols-4">
+    <label class="span-2">Name<input name="name" value="${esc(it.name)}"></label>
+    <label>Min price<input name="price_min" type="number" step="any" value="${it.price_min ?? ""}"></label>
+    <label>Max price<input name="price_max" type="number" step="any" value="${it.price_max ?? ""}"></label>
+    <label class="span-2">Purpose<textarea name="purpose">${esc(it.purpose)}</textarea></label>
+    <label class="span-2">Quality<textarea name="quality">${esc(it.quality)}</textarea></label>
+    <label>Region<select name="region">${["CH", "DE", "AT"].map((r) => `<option ${r === it.region ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+    <label>Currency<select name="currency">${["CHF", "EUR"].map((r) => `<option ${r === it.currency ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+    <label class="inline"><input type="checkbox" name="allow_used" ${it.allow_used ? "checked" : ""}> Second-hand OK</label>
+    <label>Notes<input name="notes" value="${esc(it.notes)}"></label></div>
+    <div class="row" style="margin-top:8px"><button class="primary">Save</button><button type="button" id="cancel-edit">Cancel</button></div></form>`;
+  $("#cancel-edit").onclick = () => ($("#edit-slot").innerHTML = "");
+  $("#edit-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    await api("/items/" + it.id, { method: "PATCH", body: {
+      name: f.get("name"), purpose: f.get("purpose"), quality: f.get("quality"), notes: f.get("notes"),
+      price_min: f.get("price_min") ? Number(f.get("price_min")) : null, price_max: f.get("price_max") ? Number(f.get("price_max")) : null,
+      region: f.get("region"), currency: f.get("currency"), allow_used: !!f.get("allow_used") } });
+    toast("Saved"); render();
+  };
+}
+
+function list(text, cls) {
+  const rows = String(text || "").split("\n").map((s) => s.trim()).filter(Boolean);
+  return rows.length ? `<ul class="${cls}">${rows.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "";
+}
+
+function candCard(c, it) {
+  const st = c.stats;
+  const cur = it.currency;
+  const thumb = c.image_url ? `<img class="thumb" src="${esc(c.image_url)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'thumb-ph',textContent:'📦'}))">` : `<div class="thumb-ph">📦</div>`;
+  const verdict = c.advice_verdict || (c.status === "approved" ? st.heuristic.verdict : "");
+  const active = c.offers.filter((o) => o.active);
+  return `<div class="card cand ${c.status}" data-cid="${c.id}">
+    ${thumb}
+    <div>
+      <div class="row between">
+        <h3>${esc(c.title)} ${verdict ? `<span class="pill ${verdict}">${verdict.toUpperCase()}</span>` : ""}</h3>
+        <div class="row">
+          ${c.status === "pending" ? `<button class="ok" data-act="approve">✓ Approve</button><button class="bad" data-act="decline">✕ Decline</button>` : ""}
+          ${c.status === "approved" ? `<button data-act="check">↻ Check</button><button data-act="advise">🤖 Advice</button><button data-act="reset" title="Back to review">↩</button>` : ""}
+          ${c.status === "declined" ? `<span class="muted small">${esc(c.decline_reason)}</span><button data-act="reset">↩ Undo</button>` : ""}
+        </div>
+      </div>
+      ${c.reasoning ? `<div class="small">${esc(c.reasoning)}</div>` : ""}
+      ${c.status !== "declined" ? `<div class="grid cols-2">${list(c.pros, "pros")}${list(c.cons, "cons")}</div>` : ""}
+      <div class="stats">
+        <div class="stat"><div class="v">${money(st.current_new, cur)}</div><div class="l">best new now</div></div>
+        ${it.allow_used ? `<div class="stat"><div class="v" style="color:var(--used)">${money(st.current_used, cur)}</div><div class="l">best used now</div></div>` : ""}
+        ${st.min_new != null ? `<div class="stat"><div class="v">${money(st.min_new, cur)}</div><div class="l">lowest seen</div></div>` : ""}
+        ${st.avg_new_30d != null ? `<div class="stat"><div class="v">${money(st.avg_new_30d, cur)}</div><div class="l">30-day avg</div></div>` : ""}
+        ${c.est_price_low || c.est_price_high ? `<div class="stat"><div class="v small">${money(c.est_price_low)} – ${money(c.est_price_high, cur)}</div><div class="l">AI estimate</div></div>` : ""}
+      </div>
+      ${c.status === "approved" ? `
+        <div class="row small">
+          <label class="inline">🎯 Alert at ≤ <input type="number" step="any" style="width:90px" data-field="target_price" value="${c.target_price ?? ""}" placeholder="${it.price_max ?? ""}"> ${cur} (new)</label>
+          ${it.allow_used ? `<label class="inline">≤ <input type="number" step="any" style="width:90px" data-field="used_target_price" value="${c.used_target_price ?? ""}"> ${cur} (used)</label>` : ""}
+          <label class="inline">Search query <input style="width:200px" data-field="search_query" value="${esc(c.search_query)}"></label>
+        </div>
+        ${chart(st, c)}
+        ${c.advice ? `<div class="advice"><b>Advice</b> ${c.advice_at ? `<span class="muted small">(${ago(c.advice_at)})</span>` : ""}\n${esc(c.advice)}</div>` : `<div class="muted small">${esc(st.heuristic.reason)}</div>`}` : ""}
+      ${c.offers.length ? `<details ${c.status !== "declined" ? "open" : ""}><summary>${active.length} offers${c.offers.length > active.length ? ` (+${c.offers.length - active.length} hidden)` : ""}</summary>${offerTable(c, it)}</details>` : `<div class="muted small">No offers found yet.</div>`}
+      ${c.status === "approved" ? `<div class="row small" style="margin-top:6px"><input placeholder="Add a shop/listing URL to watch" data-new-offer style="flex:1"><select data-new-cond><option>new</option><option>used</option></select><button data-act="add-offer">+ Watch URL</button></div>` : ""}
+    </div></div>`;
+}
+
+function offerTable(c, it) {
+  return `<table class="small"><thead><tr><th>Where</th><th>Title</th><th class="num">Price</th><th>Checked</th><th></th></tr></thead><tbody>
+    ${c.offers.map((o) => `<tr class="${o.active ? "" : "inactive"}">
+      <td><b>${esc(o.shop || o.source)}</b><div class="muted">${esc(o.source)}${o.condition === "used" ? ' <span class="pill used">used</span>' : ""}${o.location ? " · " + esc(o.location) : ""}</div></td>
+      <td><a href="${esc(o.url)}" target="_blank" rel="noopener noreferrer">${esc(o.title || o.url).slice(0, 110)}</a>${o.error ? `<div class="err">${esc(o.error)}</div>` : ""}${o.available === false ? '<div class="err">out of stock</div>' : ""}</td>
+      <td class="num"><b>${money(o.price, o.currency)}</b>${o.currency && o.currency !== it.currency && o.effective_price ? `<div class="muted">≈ ${money(o.effective_price, it.currency)}</div>` : ""}</td>
+      <td class="muted">${ago(o.last_checked)}</td>
+      <td class="num"><button data-offer="${o.id}" data-active="${o.active ? 0 : 1}" title="${o.active ? "Hide" : "Show"}">${o.active ? "hide" : "show"}</button></td></tr>`).join("")}
+    </tbody></table>`;
+}
+
+function chart(st, c) {
+  const n = st.history.new, u = st.history.used;
+  const all = [...n, ...u];
+  if (all.length < 2) return `<div class="muted small">Price chart appears after a few checks.</div>`;
+  const dates = [...new Set(all.map((p) => p[0]))].sort();
+  const vals = all.map((p) => p[1]).concat(c.target_price ? [c.target_price] : []);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (lo === hi) { lo *= 0.95; hi *= 1.05; }
+  const W = 1000, H = 200, L = 40, B = 18, T = 8;
+  const x = (d) => L + (dates.length === 1 ? 0 : (dates.indexOf(d) / (dates.length - 1)) * (W - L - 6));
+  const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const path = (s) => s.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+  const ticks = [lo, (lo + hi) / 2, hi];
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}">
+    ${ticks.map((t) => `<line class="axis" x1="${L}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/><text x="2" y="${y(t) + 3}">${Math.round(t)}</text>`).join("")}
+    <text x="${L}" y="${H - 4}">${dates[0]}</text><text x="${W - 4}" y="${H - 4}" text-anchor="end">${dates[dates.length - 1]}</text>
+    ${c.target_price ? `<line class="target" x1="${L}" x2="${W}" y1="${y(c.target_price)}" y2="${y(c.target_price)}"/>` : ""}
+    ${n.length ? `<path class="new" d="${path(n)}"/>` : ""}${u.length ? `<path class="used" d="${path(u)}"/>` : ""}
+  </svg><div class="muted small">— new (daily lowest) ${u.length ? "· - - used" : ""} ${c.target_price ? "· ··· target" : ""}</div>`;
+}
+
+function bindCandidateActions(it) {
+  document.querySelectorAll(".cand").forEach((card) => {
+    const cid = card.dataset.cid;
+    card.querySelectorAll("[data-act]").forEach((b) => (b.onclick = async () => {
+      const act = b.dataset.act;
+      if (act === "decline") {
+        const reason = prompt("Why not? (helps the AI refine the next search)", "");
+        if (reason === null) return;
+        await api(`/candidates/${cid}/decline`, { body: { reason } });
+      } else if (act === "advise") {
+        b.disabled = true; b.innerHTML = '<span class="spin">⟳</span> thinking…';
+        try { await api(`/candidates/${cid}/advise`, { body: {} }); } finally { b.disabled = false; }
+      } else if (act === "add-offer") {
+        const url = card.querySelector("[data-new-offer]").value.trim();
+        if (!url) return;
+        await api(`/candidates/${cid}/offers`, { body: { url, condition: card.querySelector("[data-new-cond]").value } });
+      } else {
+        await api(`/candidates/${cid}/${act}`, { body: {} });
+        if (act === "approve") toast("Approved – first price check running (incl. second-hand if enabled)");
+        if (act === "check") toast("Checking… results appear live");
+      }
+      render();
+    }));
+    card.querySelectorAll("[data-field]").forEach((inp) => (inp.onchange = async () => {
+      const v = inp.value.trim();
+      const val = inp.dataset.field === "search_query" ? v : (v === "" ? null : Number(v));
+      await api(`/candidates/${cid}`, { method: "PATCH", body: { [inp.dataset.field]: val } });
+      toast("Saved");
+    }));
+    card.querySelectorAll("[data-offer]").forEach((b) => (b.onclick = async () => {
+      await api(`/offers/${b.dataset.offer}`, { method: "PATCH", body: { active: b.dataset.active === "1" } });
+      render();
+    }));
+  });
+}
+
+// ------------------------------------------------------------------ review (all pending)
+async function viewReview() {
+  const items = (await api("/items")).filter((i) => i.counts.pending || i.researching);
+  if (!items.length) {
+    $("#view").innerHTML = `<h1>Review</h1><div class="card empty">Nothing to review. 🎉</div>`;
+    return;
+  }
+  const details = await Promise.all(items.map((i) => api("/items/" + i.id)));
+  $("#view").innerHTML = `<h1>Review AI suggestions</h1>` + details.map((it) => `
+    <h2><a href="#/item/${it.id}">${esc(it.name)}</a> ${statusPill(it)} <span class="muted small">${budget(it.price_min, it.price_max, it.currency)}</span></h2>
+    ${it.candidates.filter((c) => c.status === "pending").map((c) => candCard(c, it)).join("") || '<div class="card muted">Researching…</div>'}
+    <div class="row small"><a href="#/item/${it.id}">Refine the search for this item →</a></div>`).join("");
+  details.forEach((it) => bindCandidateActions(it));
+}
+
+// ------------------------------------------------------------------ tracking overview
+async function viewTracking() {
+  const items = (await api("/items")).filter((i) => i.status === "tracking");
+  if (!items.length) {
+    $("#view").innerHTML = `<h1>Tracking</h1><div class="card empty">Approve candidates to start tracking prices.</div>`;
+    return;
+  }
+  const details = await Promise.all(items.map((i) => api("/items/" + i.id)));
+  $("#view").innerHTML = `<div class="row between"><h1>Tracking</h1><button id="run-all">↻ Check everything now</button></div>
+    <div class="card"><table><thead><tr><th>Item / product</th><th>Verdict</th><th class="num">Best new</th><th class="num">Best used</th><th class="num">Lowest seen</th><th class="num">Target</th><th>Offers</th></tr></thead><tbody>
+    ${details.map((it) => it.candidates.filter((c) => c.status === "approved").map((c) => {
+      const st = c.stats, v = c.advice_verdict || st.heuristic.verdict;
+      const hit = st.current_new != null && c.target_price && st.current_new <= c.target_price;
+      return `<tr><td><a href="#/item/${it.id}"><b>${esc(it.name)}</b></a><div class="small">${esc(c.title)}</div></td>
+        <td><span class="pill ${v}">${v.toUpperCase()}</span></td>
+        <td class="num" ${hit ? 'style="color:var(--ok);font-weight:700"' : ""}>${money(st.current_new, it.currency)}</td>
+        <td class="num" style="color:var(--used)">${it.allow_used ? money(st.current_used, it.currency) : "–"}</td>
+        <td class="num">${money(st.min_new, it.currency)}</td>
+        <td class="num">${money(c.target_price || it.price_max, it.currency)}</td>
+        <td class="small">${c.offers.filter((o) => o.active).length} · ${ago(it.last_checked)}</td></tr>`;
+    }).join("")).join("")}</tbody></table></div>`;
+  $("#run-all").onclick = async () => { await api("/worker/run", { body: {} }); toast("Worker started"); };
+}
+
+// ------------------------------------------------------------------ alerts
+async function viewAlerts() {
+  const alerts = await api("/alerts");
+  const icon = { target_hit: "🎯", price_drop: "📉", new_used: "♻️", back_in_stock: "📦", info: "ℹ️" };
+  $("#view").innerHTML = `<div class="row between"><h1>Alerts</h1><button id="mark-read">Mark all read</button></div>
+    ${alerts.length ? `<div class="card"><table><tbody>${alerts.map((a) => `<tr class="alert-row ${a.read ? "" : "unread"}">
+      <td>${icon[a.kind] || "🔔"}</td>
+      <td><b>${esc(a.title)}</b>${a.message ? `<div class="muted small" style="white-space:pre-wrap">${esc(a.message)}</div>` : ""}</td>
+      <td class="small">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">open offer</a>` : ""} ${a.item_id ? `· <a href="#/item/${a.item_id}">item</a>` : ""}</td>
+      <td class="small muted">${ago(a.created_at)}${a.sent ? " · sent" : ""}</td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="card empty">No alerts yet. You'll be notified when a target price is hit, a price drops, or a matching used listing appears.</div>`}`;
+  $("#mark-read").onclick = async () => { await api("/alerts/read", { body: {} }); render(); };
+}
+
+// ------------------------------------------------------------------ settings
+async function viewSettings() {
+  const s = await api("/settings");
+  const field = (k, label, help = "", type = "text") => {
+    const f = s[k];
+    if (f.kind === "bool") return `<label class="inline"><input type="checkbox" name="${k}" ${f.value ? "checked" : ""}> ${label}</label>`;
+    return `<label>${label}<input name="${k}" type="${f.kind === "secret" ? "password" : type}" value="${esc(f.value)}" placeholder="${f.kind === "secret" && f.set ? "(set)" : ""}">${help ? `<span class="small">${help}</span>` : ""}</label>`;
+  };
+  $("#view").innerHTML = `<h1>Settings</h1>
+    <form id="settings-form">
+      <div class="card"><h3>AI (OpenRouter)</h3><div class="grid cols-2" style="margin-top:8px">
+        ${field("openrouter_api_key", "OpenRouter API key", 'Get one at openrouter.ai/keys')}
+        ${field("ai_model", "Research model", "Any OpenRouter model id, e.g. anthropic/claude-opus-5.5")}
+        ${field("ai_cheap_model", "Cheap model for filtering listings", "e.g. anthropic/claude-haiku-5.5")}
+        ${field("ai_web_search", "Let the AI search the web during research (recommended)")}
+      </div></div>
+      <div class="card"><h3>Defaults & worker</h3><div class="grid cols-4" style="margin-top:8px">
+        ${field("default_region", "Default region (CH/DE/AT)")}
+        ${field("default_currency", "Default currency")}
+        ${field("check_interval_minutes", "Check interval (minutes)", "", "number")}
+        ${field("price_drop_alert_percent", "Price drop alert (%)", "", "number")}
+      </div></div>
+      <div class="card"><h3>Notifications</h3><div class="grid cols-2" style="margin-top:8px">
+        ${field("telegram_bot_token", "Telegram bot token", "Create a bot with @BotFather")}
+        ${field("telegram_chat_id", "Telegram chat id", "Message your bot, then open api.telegram.org/bot&lt;token&gt;/getUpdates")}
+        ${field("ntfy_url", "ntfy topic URL (alternative)", "e.g. https://ntfy.sh/your-secret-topic")}
+        ${field("public_base_url", "Public URL of this app", "used for links in notifications")}
+      </div>
+      <div class="row" style="margin-top:8px"><button type="button" id="test-notify">Send test notification</button></div></div>
+      <button class="primary">Save settings</button>
+    </form>`;
+  $("#settings-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const body = {};
+    for (const [k, f] of Object.entries(s)) {
+      const el = e.target.elements[k];
+      if (!el) continue;
+      body[k] = f.kind === "bool" ? el.checked : el.value;
+    }
+    await api("/settings", { method: "PUT", body });
+    toast("Saved"); render();
+  };
+  $("#test-notify").onclick = async () => { const r = await api("/settings/test-notify", { body: {} }); toast("Sent via " + (r.sent.join(", ") || "nothing – check settings")); };
+}
+
+render();
+connectEvents();
+setInterval(refreshStatus, 60000);

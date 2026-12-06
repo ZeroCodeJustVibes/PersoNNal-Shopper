@@ -1,0 +1,77 @@
+# 🛒 PersoNNal Shopper
+
+A self-hosted, AI-assisted personal shopper with a web UI.
+
+1. **Shopping list**: add what you need, what it's for, your quality expectations, a price range, and whether second-hand is OK.
+2. **AI research** (OpenRouter → Claude or any other model, with live web search): proposes 3–6 concrete products with pros and cons, a realistic target price and direct shop links.
+3. **Verification**: every shop link is fetched and the real price read from the page's structured data (schema.org JSON-LD / meta tags). Price comparison sites are queried as well: **Toppreise** and **Geizhals** for CH, **Geizhals** for DE/AT.
+4. **Review**: approve or decline each suggestion (a decline reason is fed back to the AI), add free-text feedback and **search again**, or add products and URLs by hand.
+5. **Tracking**: a background worker re-checks all approved products every *N* minutes. It stores price history, scans **second-hand markets** if allowed (CH: tutti.ch, ricardo.ch · DE: kleinanzeigen.de, eBay · AT: willhaben.at, eBay) and filters out accessories and wrong models (keyword match first, then a cheap AI pass).
+6. **Advice and alerts**: a buy/wait/watch verdict (AI with web context, or rule-based fallback) and price charts. Alerts go to **Telegram** and/or **ntfy**: target price reached, price drop ≥ X %, matching used listing under your used target, back in stock. The web view updates live (Server-Sent Events).
+
+## Quick start
+
+```bash
+cp .env.example .env      # add OPENROUTER_API_KEY, optionally Telegram + APP_PASSWORD
+docker compose up -d --build
+```
+
+Open http://localhost:8000. All keys can also be entered in **Settings** in the UI.
+
+Without Docker:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Tests: `pytest`
+
+### Telegram setup
+1. Talk to [@BotFather](https://t.me/BotFather) → `/newbot` → copy the token.
+2. Send any message to your new bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `chat.id`.
+3. Enter both in Settings → *Send test notification*.
+
+Alternative: [ntfy](https://ntfy.sh) – set `NTFY_URL=https://ntfy.sh/<secret-topic>` and subscribe in the ntfy app.
+
+### Models
+Defaults: `anthropic/claude-opus-5.5` (research and advice), `anthropic/claude-haiku-5.5` (listing filter). Any OpenRouter model id works. Check the exact ids at https://openrouter.ai/models. Research uses OpenRouter's `web` plugin, which costs a little extra per request; you can turn it off in Settings.
+
+Without an API key the app still works in a reduced mode: the item name is searched on comparison sites, and advice is rule-based.
+
+## How prices are read
+
+| Source | Method |
+|---|---|
+| Any shop page (Digitec, Galaxus, Brack, MediaMarkt, Amazon, Alternate…) | schema.org `Product/Offer` JSON-LD → embedded Next.js JSON → `product:price` / `itemprop=price` meta |
+| Geizhals | search result list (several layout generations) + JSON-LD fallback; product pages via JSON-LD `AggregateOffer.lowPrice` |
+| Toppreise | result rows, plus a heuristic "link + nearby price" card fallback |
+| tutti.ch, ricardo.ch, willhaben.at | Next.js `__NEXT_DATA__` JSON island |
+| kleinanzeigen.de | result cards (adapted from kleinanzeigen-radar, MIT) |
+| eBay | `li.s-item` / `li.s-card` |
+
+Every site parser has a generic fallback that finds product links with a price nearby, so small markup changes don't break everything. Requests are throttled per host, use browser TLS impersonation via `curl_cffi` when it's installed, and bot-check pages are detected and reported in the UI instead of being parsed as empty results.
+
+**Caveats**
+- Ricardo (Cloudflare) and sometimes Geizhals block datacenter IPs. Run this at home (NAS, Raspberry Pi, PC), not on a cloud VPS, for the best results.
+- Scraping may conflict with some sites' terms of use. The default interval (2 h) and per-host delays keep the load at "one person browsing" level. Keep it that way.
+- Price history starts when tracking starts. Geizhals/Toppreise history charts are not imported.
+- Currency conversion between EUR/CHF uses a fixed rough rate (`FX_EUR`) for comparison only.
+
+## Architecture
+
+```
+app/
+  main.py         FastAPI: JSON API, SSE, static UI, APScheduler worker
+  research.py     AI candidates → verify shop links → comparison sites
+  tracker.py      periodic re-check, second-hand scan, AI listing filter, advice
+  store.py        offers / price points / alert rules (dedup 24h)
+  pricing.py      stats, FX normalisation, buy/wait heuristic
+  ai.py           OpenRouter client + prompts
+  notify.py       Telegram + ntfy
+  sources/        one module per site + generic JSON-LD extractor
+  static/         vanilla-JS single page app (no build step)
+```
+
+SQLite lives in `./data/shopper.db` (a mounted volume in Docker). See [NOTICE.md](NOTICE.md) for the FOSS projects that were researched and reused.

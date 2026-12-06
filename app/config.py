@@ -33,6 +33,11 @@ class Env(BaseSettings):
     check_interval_minutes: int = 120
     price_drop_alert_percent: float = 5.0
 
+    # Sale watchers
+    sale_check_interval_minutes: int = 240
+    sale_relevance_threshold: int = 60   # 0-100, AI relevance needed for an alert
+    sale_interests: str = ""             # free-text profile: activities, sizes, brands, no-gos
+
     # Notifications
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -61,6 +66,9 @@ EDITABLE_SETTINGS: dict[str, str] = {
     "default_currency": "str",
     "check_interval_minutes": "int",
     "price_drop_alert_percent": "float",
+    "sale_check_interval_minutes": "int",
+    "sale_relevance_threshold": "int",
+    "sale_interests": "str",
     "telegram_bot_token": "secret",
     "telegram_chat_id": "str",
     "ntfy_url": "secret",

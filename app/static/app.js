@@ -44,6 +44,7 @@ const routes = {
   tracking: viewTracking,
   alerts: viewAlerts,
   settings: viewSettings,
+  sales: viewSales,
   item: viewItem,
 };
 let current = { name: "", arg: null };
@@ -69,6 +70,7 @@ function scheduleRerender() {
     const ae = document.activeElement;
     if (ae && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName) && ae.value) { dirtyWhileBusy = true; return; }
     if (current.name === "settings") return;
+    if (current.name === "sales" && document.querySelector("#watch-form [name=url]")?.value) return;
     render();
   }, 600);
 }
@@ -402,7 +404,7 @@ async function viewTracking() {
 // ------------------------------------------------------------------ alerts
 async function viewAlerts() {
   const alerts = await api("/alerts");
-  const icon = { target_hit: "🎯", price_drop: "📉", new_used: "♻️", back_in_stock: "📦", info: "ℹ️" };
+  const icon = { sale: "🏷️", target_hit: "🎯", price_drop: "📉", new_used: "♻️", back_in_stock: "📦", info: "ℹ️" };
   $("#view").innerHTML = `<div class="row between"><h1>Alerts</h1><button id="mark-read">Mark all read</button></div>
     ${alerts.length ? `<div class="card"><table><tbody>${alerts.map((a) => `<tr class="alert-row ${a.read ? "" : "unread"}">
       <td>${icon[a.kind] || "🔔"}</td>
@@ -456,6 +458,122 @@ async function viewSettings() {
     toast("Saved"); render();
   };
   $("#test-notify").onclick = async () => { const r = await api("/settings/test-notify", { body: {} }); toast("Sent via " + (r.sent.join(", ") || "nothing – check settings")); };
+}
+
+// ------------------------------------------------------------------ sale radar
+let dealFilter = "relevant";
+
+async function viewSales() {
+  const [watches, deals, st, presets, items] = await Promise.all([
+    api("/sales/watches"), api("/sales/deals?show=" + dealFilter), api("/settings"), api("/sales/presets"), api("/items")]);
+  const have = new Set(watches.map((w) => w.url));
+  const threshold = st.sale_relevance_threshold.value;
+  const openItems = items.filter((i) => !["bought", "archived"].includes(i.status));
+  $("#view").innerHTML = `
+    <div class="row between"><h1>Sale radar</h1>
+      <div class="row"><button id="rescore" title="Re-rate all deals against the current list and profile">🤖 Re-rate deals</button><button id="check-sales">↻ Scan all now</button></div></div>
+    <p class="muted">Scans shop sale pages and flags deals with a big discount that fit your shopping list <i>or</i> things the list suggests you'd like.</p>
+
+    <div class="card"><h3>What interests me</h3>
+      <div class="grid cols-4" style="margin-top:8px">
+        <label class="span-4">Interest profile (optional, helps the AI): activities, sizes, gender, favourite and no-go brands
+          <textarea id="interests" placeholder="e.g. hiking & ski touring in the Alps, via ferrata. Men, size M/L, shoes EU 43. Like Arc'teryx, Mammut, Patagonia. No cotton, no running gear.">${esc(st.sale_interests.value)}</textarea></label>
+        <label>Alert when AI relevance ≥<input id="threshold" type="number" min="0" max="100" value="${threshold}"></label>
+        <label>Scan interval (minutes)<input id="sale-interval" type="number" min="15" value="${st.sale_check_interval_minutes.value}"></label>
+        <div class="row span-2" style="align-self:end"><button class="primary" id="save-interests">Save</button>
+          <span class="muted small">Your shopping list (${openItems.length} open items) is always taken into account.</span></div>
+      </div></div>
+
+    <div class="card"><h3>Watched sale pages</h3>
+      ${watches.length ? `<table class="small" style="margin-top:6px"><thead><tr><th>Shop</th><th class="num">Min. discount</th><th class="num">Pages</th><th>Last scan</th><th class="num">Deals</th><th></th></tr></thead><tbody>
+      ${watches.map((w) => `<tr class="${w.enabled ? "" : "inactive"}" data-wid="${w.id}">
+        <td><b>${esc(w.name)}</b> ${w.render_js ? '<span class="pill">JS</span>' : ""}<div><a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer">${esc(w.url)}</a></div>
+          ${w.last_error ? `<div class="err">${esc(w.last_error)}</div>` : ""}</td>
+        <td class="num"><input type="number" min="0" max="95" value="${w.min_discount}" data-wf="min_discount" style="width:70px"> %</td>
+        <td class="num"><input type="number" min="1" max="20" value="${w.max_pages}" data-wf="max_pages" style="width:60px"></td>
+        <td>${ago(w.last_checked)}</td>
+        <td class="num">${w.qualifying} ≥ ${w.min_discount}%<div class="muted">${w.deals} on sale</div></td>
+        <td class="num"><button data-wa="check">↻</button> <button data-wa="toggle">${w.enabled ? "pause" : "resume"}</button>
+          <button data-wa="js" title="Render the page with a headless browser (needs Playwright)">${w.render_js ? "plain HTML" : "render JS"}</button> <button class="bad" data-wa="delete">✕</button></td></tr>`).join("")}
+      </tbody></table>` : `<p class="muted">No sale pages watched yet.</p>`}
+      <div class="row" style="margin-top:10px"><span class="small muted">Quick add:</span>
+        ${presets.filter((p) => !have.has(p.url)).map((p) => `<button data-preset='${esc(JSON.stringify(p))}'>+ ${esc(p.name)}</button>`).join("") || '<span class="small muted">all presets added</span>'}</div>
+      <form id="watch-form" class="row" style="margin-top:8px">
+        <input name="name" placeholder="Shop name" style="width:150px" required>
+        <input name="url" placeholder="Sale page URL, e.g. https://www.shop.ch/sale/" style="flex:1" required>
+        <label class="inline small">min <input name="min_discount" type="number" value="30" style="width:60px">%</label>
+        <button>+ Watch</button></form>
+    </div>
+
+    <div class="row between"><h2>Deals</h2>
+      <div class="row small">
+        ${[["relevant", `For me (≥ ${threshold})`], ["all", "All above min. discount"], ["dismissed", "Dismissed"]].map(([k, l]) =>
+          `<button data-filter="${k}" class="${dealFilter === k ? "primary" : ""}">${l}</button>`).join("")}
+      </div></div>
+    ${deals.length ? `<div class="deals">${deals.map((d) => dealCard(d, openItems)).join("")}</div>`
+      : `<div class="card empty">${watches.length ? (dealFilter === "relevant" ? "No deals matching your interests right now. Check “All” to see everything above the discount bar." : "Nothing here.") : "Add a sale page above to start."}</div>`}`;
+
+  $("#save-interests").onclick = async () => {
+    await api("/settings", { method: "PUT", body: { sale_interests: $("#interests").value,
+      sale_relevance_threshold: $("#threshold").value, sale_check_interval_minutes: $("#sale-interval").value } });
+    toast("Saved – use “Re-rate deals” to apply the new profile to existing deals"); render();
+  };
+  $("#rescore").onclick = async () => { await api("/sales/rescore", { body: {} }); toast("Re-rating deals… results appear live"); };
+  $("#check-sales").onclick = async () => { await api("/sales/check", { body: {} }); toast("Scanning sale pages…"); };
+  document.querySelectorAll("[data-preset]").forEach((b) => (b.onclick = async () => {
+    const p = JSON.parse(b.dataset.preset);
+    await api("/sales/watches", { body: { ...p, min_discount: 30 } });
+    toast(`Watching ${p.name} – first scan running`); render();
+  }));
+  $("#watch-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    await api("/sales/watches", { body: { name: f.get("name"), url: f.get("url"), min_discount: Number(f.get("min_discount") || 30) } });
+    e.target.reset(); toast("Added – first scan running"); render();
+  };
+  document.querySelectorAll("[data-wid]").forEach((row) => {
+    const wid = row.dataset.wid;
+    const w = watches.find((x) => String(x.id) === wid);
+    row.querySelectorAll("[data-wa]").forEach((b) => (b.onclick = async () => {
+      const a = b.dataset.wa;
+      if (a === "check") { await api(`/sales/watches/${wid}/check`, { body: {} }); toast("Scanning…"); return; }
+      if (a === "delete") { if (!confirm(`Stop watching ${w.name}?`)) return; await api(`/sales/watches/${wid}`, { method: "DELETE" }); }
+      if (a === "toggle") await api(`/sales/watches/${wid}`, { method: "PATCH", body: { enabled: !w.enabled } });
+      if (a === "js") await api(`/sales/watches/${wid}`, { method: "PATCH", body: { render_js: !w.render_js } });
+      render();
+    }));
+    row.querySelectorAll("[data-wf]").forEach((inp) => (inp.onchange = async () => {
+      await api(`/sales/watches/${wid}`, { method: "PATCH", body: { [inp.dataset.wf]: Number(inp.value) } });
+      toast("Saved"); render();
+    }));
+  });
+  document.querySelectorAll("[data-filter]").forEach((b) => (b.onclick = () => { dealFilter = b.dataset.filter; render(); }));
+  document.querySelectorAll("[data-did]").forEach((card) => {
+    const did = card.dataset.did;
+    card.querySelector("[data-da=dismiss]").onclick = async () => { await api(`/sales/deals/${did}/dismiss`, { body: {} }); render(); };
+    card.querySelector("[data-da=track]").onclick = async () => {
+      const sel = card.querySelector("select");
+      const r = await api(`/sales/deals/${did}/track`, { body: { item_id: sel && sel.value ? Number(sel.value) : null } });
+      toast("Added to your list and tracking"); location.hash = "#/item/" + r.item_id;
+    };
+  });
+}
+
+function dealCard(d, items) {
+  const sc = d.score;
+  const cls = sc == null ? "" : sc >= 80 ? "buy" : sc >= 50 ? "watch" : "";
+  return `<div class="card deal" data-did="${d.id}">
+    <div class="deal-img">${d.image_url ? `<img src="${esc(d.image_url)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "🏷️"}
+      <span class="deal-badge">−${Math.round(d.discount)}%</span></div>
+    <div class="muted small">${esc(d.shop)}${d.brand ? " · " + esc(d.brand) : ""}</div>
+    <a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer"><b>${esc(d.title)}</b></a>
+    <div class="row"><span class="deal-price">${money(d.price, d.currency)}</span>${d.old_price ? `<s class="muted">${money(d.old_price, d.currency)}</s>` : ""}</div>
+    ${sc != null ? `<div class="small"><span class="pill ${cls}">${sc}/100</span> ${esc(d.reason)}</div>` : '<div class="small muted">not rated yet</div>'}
+    ${d.item_name ? `<div class="small">🛒 matches <b>${esc(d.item_name)}</b></div>` : ""}
+    <div class="row small" style="margin-top:6px">
+      ${d.item_name ? "" : `<select style="flex:1"><option value="">as new item</option>${items.map((i) => `<option value="${i.id}">→ ${esc(i.name)}</option>`).join("")}</select>`}
+      <button data-da="track">+ Track</button><button data-da="dismiss">${d.dismissed ? "restore" : "dismiss"}</button></div>
+  </div>`;
 }
 
 render();

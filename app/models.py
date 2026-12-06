@@ -118,3 +118,42 @@ class Alert(SQLModel, table=True):
 class Setting(SQLModel, table=True):
     key: str = Field(primary_key=True)
     value: str = ""
+
+
+class SaleWatch(SQLModel, table=True):
+    """A shop sale/outlet page that is scanned for good deals matching the user's interests."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str
+    url: str
+    page_param: str = "page"      # query parameter for pagination; empty = no pagination
+    max_pages: int = 3
+    min_discount: float = 30.0    # only consider deals with at least this discount (%)
+    render_js: bool = False       # render with Playwright (for JavaScript-only listings)
+    enabled: bool = True
+    last_checked: Optional[datetime] = None
+    last_error: str = ""
+    last_count: int = 0
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class SaleDeal(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    watch_id: int = Field(foreign_key="salewatch.id", index=True)
+    url: str = Field(index=True)
+    title: str
+    brand: str = ""
+    price: Optional[float] = None
+    old_price: Optional[float] = None
+    discount: Optional[float] = None   # percent
+    currency: str = ""
+    image_url: str = ""
+    score: Optional[int] = None        # 0-100 relevance for the user (AI or keyword)
+    scored_discount: Optional[float] = None  # discount at the time it was scored
+    reason: str = ""
+    matched_item_id: Optional[int] = None
+    notified_discount: Optional[float] = None
+    dismissed: bool = False
+    active: bool = True
+    first_seen: datetime = Field(default_factory=utcnow)
+    last_seen: datetime = Field(default_factory=utcnow)

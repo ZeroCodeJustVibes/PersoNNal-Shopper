@@ -225,3 +225,53 @@ async def advise(item, candidate, stats: dict, offers: list) -> dict:
     if not isinstance(data, dict):
         raise AIError("Advice reply was not an object")
     return data
+
+
+DEAL_SYSTEM = """You help a private buyer spot sale items worth their attention.
+You get (a) their shopping list with purposes, (b) an optional interest profile (activities, sizes,
+brands, no-gos) and (c) discounted products from outdoor/sports shop sale pages.
+
+Score every product 0-100 for how interesting it is to THIS person:
+- 90-100: it is (or directly fulfils) an item on the shopping list and fits budget/quality.
+- 60-89: not on the list, but clearly useful given the activities/needs the list and profile imply
+  (e.g. list has "hiking boots for alpine tours" -> merino socks, gaiters, a good alpine backpack).
+- 30-59: loosely related. 0-29: unrelated, wrong gender/size if known, or excluded by the profile.
+A big discount alone does not make something relevant. Keep reasons under 15 words.
+Reply with JSON only: {"deals": [{"i": index, "score": 0-100, "item_id": shopping-list id or null, "reason": "..."}]}"""
+
+
+async def score_deals(items: list, interests: str, deals: list) -> Optional[list[dict]]:
+    """Return [{"i", "score", "item_id", "reason"}] or None when AI is unavailable/failed."""
+    if not deals or not is_configured():
+        return None
+    shopping = "\n".join(
+        f"[{it.id}] {it.name} — for: {it.purpose or '-'}; quality: {it.quality or '-'}; "
+        f"budget ≤ {it.price_max or '?'} {it.currency}; used ok: {it.allow_used}" for it in items
+    ) or "(empty)"
+    rows = "\n".join(
+        f"{i}. {d.brand + ' ' if d.brand and d.brand.lower() not in d.title.lower() else ''}{d.title} — "
+        f"{d.price} {d.currency} (was {d.old_price}, -{d.discount:.0f}%)" for i, d in enumerate(deals)
+    )
+    try:
+        reply = await chat(
+            [{"role": "system", "content": DEAL_SYSTEM},
+             {"role": "user", "content": f"Shopping list:\n{shopping}\n\nInterest profile:\n{interests or '(none)'}\n\nSale products:\n{rows}"}],
+            model=get_setting("ai_cheap_model") or None, max_tokens=6000,
+        )
+        data = extract_json(reply)
+        rows_out = data.get("deals", []) if isinstance(data, dict) else data
+        out = []
+        for r in rows_out:
+            try:
+                i = int(r["i"])
+                if 0 <= i < len(deals):
+                    item_id = r.get("item_id")
+                    out.append({"i": i, "score": max(0, min(100, int(float(r.get("score", 0))))),
+                                "item_id": int(item_id) if str(item_id).isdigit() else None,
+                                "reason": str(r.get("reason") or "")[:200]})
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
+    except Exception as e:  # noqa: BLE001
+        log.warning("AI deal scoring failed, using keyword matching: %s", e)
+        return None

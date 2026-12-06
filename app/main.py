@@ -16,13 +16,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlmodel import Session, delete, select
 
-from . import ai, events, notify, research, tracker
+from . import ai, events, notify, research, sales, tracker
 from .config import EDITABLE_SETTINGS, env, get_setting
 from .db import get_session, init_db, write_setting
-from .models import Alert, Candidate, CandidateStatus, Item, ItemStatus, Offer, PricePoint, utcnow
+from .models import (Alert, Candidate, CandidateStatus, Item, ItemStatus, Offer, PricePoint, SaleDeal,
+                     SaleWatch, utcnow)
 from .pricing import candidate_stats, effective_price
 from .sources import FetchError, refresh_offer
 from .sources.base import Listing, host_of
+from .sources.sales import PRESETS
 from .store import upsert_offer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -56,6 +58,9 @@ def schedule_worker() -> None:
     scheduler.add_job(tracker.check_all, "interval", minutes=minutes, id="check_all",
                       replace_existing=True, max_instances=1, coalesce=True)
     log.info("price check every %d minutes", minutes)
+    sale_minutes = max(15, int(get_setting("sale_check_interval_minutes")))
+    scheduler.add_job(sales.check_all_sales, "interval", minutes=sale_minutes, id="check_sales",
+                      replace_existing=True, max_instances=1, coalesce=True)
 
 
 @asynccontextmanager
@@ -436,7 +441,7 @@ def put_settings(body: dict):
             continue  # masked value sent back unchanged
         write_setting(k, "" if v is None else str(v))
         changed.append(k)
-    if "check_interval_minutes" in changed:
+    if {"check_interval_minutes", "sale_check_interval_minutes"} & set(changed):
         schedule_worker()
     return {"changed": changed}
 
@@ -463,6 +468,7 @@ def status(s: Session = Depends(get_session)):
         "model": get_setting("ai_model"),
         "notify": notify.channels(),
         "next_check": job.next_run_time.isoformat() if job and job.next_run_time else None,
+        "next_sale_check": (lambda j: j.next_run_time.isoformat() if j and j.next_run_time else None)(scheduler.get_job("check_sales")),
         "interval_minutes": get_setting("check_interval_minutes"),
         "unread_alerts": len(s.exec(select(Alert.id).where(Alert.read == False)).all()),  # noqa: E712
         "pending_reviews": len(s.exec(select(Candidate.id).where(Candidate.status == CandidateStatus.PENDING)).all()),
@@ -489,6 +495,155 @@ async def sse(request: Request):
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+
+# ------------------------------------------------------------------ sale watchers
+
+class WatchIn(BaseModel):
+    name: str
+    url: str
+    page_param: str = "page"
+    max_pages: int = 3
+    min_discount: float = 30.0
+    render_js: bool = False
+    enabled: bool = True
+
+
+class WatchPatch(BaseModel):
+    name: Optional[str] = None
+    url: Optional[str] = None
+    page_param: Optional[str] = None
+    max_pages: Optional[int] = None
+    min_discount: Optional[float] = None
+    render_js: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+class TrackDealIn(BaseModel):
+    item_id: Optional[int] = None
+
+
+@app.get("/api/sales/presets")
+def sale_presets():
+    return PRESETS
+
+
+@app.get("/api/sales/watches")
+def list_watches(s: Session = Depends(get_session)):
+    out = []
+    for w in s.exec(select(SaleWatch).order_by(SaleWatch.created_at)).all():
+        deals = s.exec(select(SaleDeal).where(SaleDeal.watch_id == w.id, SaleDeal.active == True)).all()  # noqa: E712
+        out.append({**w.model_dump(), "deals": len(deals),
+                    "qualifying": sum((d.discount or 0) >= w.min_discount for d in deals)})
+    return out
+
+
+@app.post("/api/sales/watches")
+def create_watch(body: WatchIn, s: Session = Depends(get_session)):
+    w = SaleWatch(**body.model_dump())
+    s.add(w)
+    s.commit()
+    s.refresh(w)
+    spawn(sales.check_watch(w.id))
+    return w.model_dump()
+
+
+@app.patch("/api/sales/watches/{wid}")
+def patch_watch(wid: int, body: WatchPatch, s: Session = Depends(get_session)):
+    w = _get(s, SaleWatch, wid)
+    for k, v in body.model_dump(exclude_unset=True).items():
+        setattr(w, k, v)
+    s.add(w)
+    s.commit()
+    return w.model_dump()
+
+
+@app.delete("/api/sales/watches/{wid}")
+def delete_watch(wid: int, s: Session = Depends(get_session)):
+    w = _get(s, SaleWatch, wid)
+    s.exec(delete(SaleDeal).where(SaleDeal.watch_id == wid))
+    s.delete(w)
+    s.commit()
+    return {"ok": True}
+
+
+@app.post("/api/sales/watches/{wid}/check")
+def check_watch_now(wid: int, s: Session = Depends(get_session)):
+    _get(s, SaleWatch, wid)
+    spawn(sales.check_watch(wid))
+    return {"ok": True}
+
+
+@app.post("/api/sales/check")
+def check_all_watches():
+    spawn(sales.check_all_sales())
+    return {"ok": True}
+
+
+@app.post("/api/sales/rescore")
+def rescore_deals():
+    spawn(sales.rescore_all())
+    return {"ok": True}
+
+
+@app.get("/api/sales/deals")
+def list_deals(show: str = "relevant", s: Session = Depends(get_session)):
+    """show = relevant (score >= threshold) | all (every deal above the watch's discount bar) | dismissed"""
+    threshold = int(get_setting("sale_relevance_threshold"))
+    watches = {w.id: w for w in s.exec(select(SaleWatch)).all()}
+    names = {it.id: it.name for it in s.exec(select(Item)).all()}
+    q = select(SaleDeal).where(SaleDeal.active == True)  # noqa: E712
+    q = q.where(SaleDeal.dismissed == (show == "dismissed"))
+    out = []
+    for d in s.exec(q).all():
+        w = watches.get(d.watch_id)
+        if not w or (d.discount or 0) < w.min_discount:
+            continue
+        if show == "relevant" and (d.score or 0) < threshold:
+            continue
+        out.append({**d.model_dump(), "shop": w.name, "item_name": names.get(d.matched_item_id, "")})
+    out.sort(key=lambda d: (-(d["score"] or 0), -(d["discount"] or 0)))
+    return out[:500]
+
+
+@app.post("/api/sales/deals/{did}/dismiss")
+def dismiss_deal(did: int, s: Session = Depends(get_session)):
+    d = _get(s, SaleDeal, did)
+    d.dismissed = not d.dismissed
+    s.add(d)
+    s.commit()
+    return {"dismissed": d.dismissed}
+
+
+@app.post("/api/sales/deals/{did}/track")
+def track_deal(did: int, body: TrackDealIn, s: Session = Depends(get_session)):
+    """Put a deal on the shopping list: as approved candidate of an item (matched or chosen),
+    or as a new item, and start price tracking."""
+    d = _get(s, SaleDeal, did)
+    item_id = body.item_id or d.matched_item_id
+    item = s.get(Item, item_id) if item_id else None
+    if item is None:
+        item = Item(name=d.title, purpose=f"Sale find ({d.reason})" if d.reason else "Sale find",
+                    price_max=d.price, currency=d.currency or get_setting("default_currency"),
+                    region=get_setting("default_region"), status=ItemStatus.TRACKING)
+        s.add(item)
+        s.commit()
+        s.refresh(item)
+    c = Candidate(item_id=item.id, title=d.title, brand=d.brand, search_query=d.title,
+                  reasoning=f"From sale page ({d.discount:.0f}% off). {d.reason}".strip(),
+                  target_price=d.price, image_url=d.image_url, status=CandidateStatus.APPROVED)
+    s.add(c)
+    s.commit()
+    s.refresh(c)
+    upsert_offer(s, c, Listing(source="shop", shop=host_of(d.url), title=d.title, url=d.url, price=d.price,
+                               currency=d.currency, image_url=d.image_url))
+    if item.status not in (ItemStatus.BOUGHT, ItemStatus.ARCHIVED):
+        item.status = ItemStatus.TRACKING
+        s.add(item)
+        s.commit()
+    events.publish("item", id=item.id)
+    return {"item_id": item.id, "candidate_id": c.id}
 
 
 @app.get("/healthz")

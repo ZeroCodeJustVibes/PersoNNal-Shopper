@@ -9,6 +9,18 @@ A self-hosted, AI-assisted personal shopper with a web UI.
 5. **Tracking**: a background worker re-checks all approved products every *N* minutes. It stores price history, scans **second-hand markets** if allowed (CH: tutti.ch, ricardo.ch · DE: kleinanzeigen.de, eBay · AT: willhaben.at, eBay) and filters out accessories and wrong models (keyword match first, then a cheap AI pass).
 6. **Advice and alerts**: a buy/wait/watch verdict (AI with web context, or rule-based fallback) and price charts. Alerts go to **Telegram** and/or **ntfy**: target price reached, price drop ≥ X %, matching used listing under your used target, back in stock. The web view updates live (Server-Sent Events).
 
+## Sale radar
+
+Watches shop **sale/outlet pages** (presets: Bergzeit, Bergfreunde, Transa, Bächli Bergsport; any other shop can be added by URL) and flags deals that
+- are discounted by at least *X %* (set per shop), **and**
+- are relevant to you: the AI (cheap model) rates every discounted product 0–100 against your **shopping list** *and* what the list implies you'd like (hiking boots on the list → merino socks or gaiters on sale score high too), plus an optional **interest profile** (activities, sizes, brands, no-gos).
+
+Deals at or above the relevance threshold (default 60) trigger an alert: one grouped Telegram/ntfy message per shop and scan. You're notified again only if the discount grows by 10+ points. Each deal can be dismissed, or tracked with **+ Track**, which adds it to an existing item or as a new item and starts price tracking. Without an AI key, deals are matched to item names by keyword.
+
+The sale-page parser tries embedded JSON first (JSON-LD `StrikethroughPrice`, `__NEXT_DATA__`, `application/json`, `data-product` attributes), then HTML product tiles (`<del>`/`<s>`, `old/strike/uvp/regular` price classes, `-30%` badges). It follows pagination (`?page=N`, configurable) up to *N* pages. If a shop renders its listing only with JavaScript, enable **render JS** for that shop (needs `pip install playwright && playwright install chromium`).
+
+> The preset URLs could not be verified while this was built. If a shop shows an error or finds 0 deals, open its sale page in your browser and paste the exact URL.
+
 ## Quick start
 
 ```bash
@@ -66,11 +78,12 @@ app/
   main.py         FastAPI: JSON API, SSE, static UI, APScheduler worker
   research.py     AI candidates → verify shop links → comparison sites
   tracker.py      periodic re-check, second-hand scan, AI listing filter, advice
+  sales.py        sale radar: scan sale pages, AI relevance rating, grouped alerts
   store.py        offers / price points / alert rules (dedup 24h)
   pricing.py      stats, FX normalisation, buy/wait heuristic
   ai.py           OpenRouter client + prompts
   notify.py       Telegram + ntfy
-  sources/        one module per site + generic JSON-LD extractor
+  sources/        one module per site + generic JSON-LD extractor + sale-page parser
   static/         vanilla-JS single page app (no build step)
 ```
 

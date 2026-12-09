@@ -460,6 +460,16 @@ async function viewSettings() {
         ${field("ai_model", "Research model", "Any OpenRouter model id, e.g. anthropic/claude-opus-5.5")}
         ${field("ai_cheap_model", "Cheap model for filtering listings", "e.g. anthropic/claude-haiku-5.5")}
       </div></div>
+      <div class="card"><h3>Search backend</h3>
+        <p class="small muted">Finds many more shops than the comparison sites alone. Each hit is opened and its price read from the product page. Configure one or more providers; results are merged.</p>
+        <div class="grid cols-3" style="margin-top:8px">
+        ${field("searxng_url", "SearXNG URL (free, self-hosted)", "e.g. http://searxng:8080 with the bundled docker compose profile; JSON format must be enabled")}
+        ${field("brave_api_key", "Brave Search API key", "free tier at api-dashboard.search.brave.com")}
+        ${field("serpapi_key", "SerpAPI key (Google Shopping)", "serpapi.com, adds shop prices directly")}
+        ${field("search_max_results", "Results per search", "", "number")}
+        ${field("search_discovery_hours", "Look for new shops every (hours)", "per tracked candidate", "number")}
+        </div>
+        <div class="row" style="margin-top:8px"><button type="button" id="test-search">Test search</button><span class="small muted">save first</span></div></div>
       <div class="card"><h3>Defaults & worker</h3><div class="grid cols-4" style="margin-top:8px">
         ${field("default_region", "Default region (CH/DE/AT)")}
         ${field("default_currency", "Default currency")}
@@ -493,6 +503,13 @@ async function viewSettings() {
     e.target.disabled = true; e.target.textContent = "testing…";
     try { const r = await api("/settings/test-ai", { body: {} }); toast(`✅ ${r.model} answered: ${r.reply}`); }
     finally { e.target.disabled = false; e.target.textContent = "Test AI connection"; }
+  };
+  $("#test-search").onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "searching…";
+    try {
+      const r = await api("/settings/test-search", { body: {} });
+      toast(`${r.results ? "✅" : "⚠️"} ${r.results} results via ${r.providers.join(", ")}` + (r.errors.length ? ` – ${r.errors.join("; ")}` : ""));
+    } finally { e.target.disabled = false; e.target.textContent = "Test search"; }
   };
   $("#test-notify").onclick = async () => { const r = await api("/settings/test-notify", { body: {} }); toast("Sent via " + (r.sent.join(", ") || "nothing – check settings")); };
 }

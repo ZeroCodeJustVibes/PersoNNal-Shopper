@@ -7,6 +7,7 @@ import logging
 from sqlmodel import Session, delete, select
 
 from . import ai, events
+from . import search as websearch
 from .db import session_scope
 from .models import Candidate, CandidateStatus, Item, ItemStatus, Offer, PricePoint, utcnow
 from .sources import FetchError, Listing, refresh_offer, search_many
@@ -159,7 +160,13 @@ async def _run(item_id: int) -> None:
 
     notes: list[str] = []
     if ai.is_configured():
-        data = await ai.research(item, declined, approved)
+        hint = ""
+        if websearch.is_configured():
+            try:
+                hint = await websearch.research_context(item)
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"web search: {e}")
+        data = await ai.research(item, declined, approved, extra_hint=hint)
     else:
         # Works without AI: one candidate from the item name, prices from comparison sites.
         notes.append("No AI key configured: searched comparison sites for the item name only.")
@@ -206,7 +213,18 @@ async def _run(item_id: int) -> None:
         comp, errs = await comparison_listings(cand.search_query, item.region, cand.title)
         notes += errs
         found = _keep_alive(list(verified), notes) + comp
-        # 3) no usable link at all -> dedicated AI web search for product pages
+        # 3) search backend: more shops, each product page price-verified
+        if websearch.is_configured():
+            more, errs = await websearch.discover_offers(cand.title, cand.search_query, item.region, item.currency,
+                                                         exclude={l.url for l in found})
+            notes += errs
+            found += more
+            with session_scope() as s:
+                c = s.get(Candidate, cand.id)
+                c.last_discovery = utcnow()
+                s.add(c)
+                s.commit()
+        # 4) no usable link at all -> dedicated AI web search for product pages
         if not found and ai.is_configured():
             found = await _find_more_links(cand, item, notes)
         _save_listings(cand.id, found)

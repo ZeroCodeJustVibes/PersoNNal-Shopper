@@ -64,6 +64,28 @@ Defaults: `anthropic/claude-opus-5.5` (research and advice), `anthropic/claude-h
 
 Without an API key the app still works in a reduced mode: the item name is searched on comparison sites, and advice is rule-based.
 
+## Search backend (more shops)
+
+The comparison sites only list the shops they partner with. A search backend adds every shop the web knows about. Pick one or more; results are merged:
+
+| Provider | Cost | What it adds |
+|---|---|---|
+| **SearXNG** (self-hosted metasearch: Google, Bing, DuckDuckGo, Qwant…) | free | general web results |
+| **Brave Search API** | free tier, then paid | own independent index, sometimes with prices |
+| **SerpAPI** Google Shopping | small free tier, then paid | merchant offers with prices from many shops |
+
+Bundled SearXNG with Docker:
+```bash
+docker compose --profile searxng up -d
+```
+Then set `SEARXNG_URL=http://searxng:8080` (Settings → Search backend), and change `server.secret_key` in `searxng/settings.yml`. Any other SearXNG instance works too if its `search.formats` include `json`.
+
+How it's used:
+- **Research:** the top results are given to the AI as grounding, so it suggests current products with real shop URLs. Afterwards, each candidate is searched (`<product> kaufen`). Each hit that looks like a product page of that product (no reviews, forums, category or search pages, one page per shop) is opened, and its price is read from the page itself. Pages whose title doesn't match the product are dropped. Google Shopping prices are used only when the page has no structured price, and are marked as such.
+- **Tracking:** the worker searches each tracked candidate for new shops at most every `SEARCH_DISCOVERY_HOURS` (default 24 h). Re-checking known offers stays on the normal interval.
+
+"Test search" in Settings shows how many results each provider returns.
+
 ## How prices are read
 
 | Source | Method |
@@ -88,7 +110,8 @@ Every site parser has a generic fallback that finds product links with a price n
 ```
 app/
   main.py         FastAPI: JSON API, SSE, static UI, APScheduler worker
-  research.py     AI candidates → verify shop links → comparison sites
+  research.py     AI candidates → verify shop links → comparison sites → search backend
+  search.py       search backend (SearXNG / Brave / SerpAPI), product-page discovery + verification
   tracker.py      periodic re-check, second-hand scan, AI listing filter, advice
   sales.py        sale radar: scan sale pages, AI relevance rating, grouped alerts
   store.py        offers / price points / alert rules (dedup 24h)

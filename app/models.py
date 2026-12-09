@@ -69,6 +69,7 @@ class Candidate(SQLModel, table=True):
     advice_verdict: str = ""               # buy | wait | watch
     advice_at: Optional[datetime] = None
     image_url: str = ""
+    last_discovery: Optional[datetime] = None  # last web search for new shops
     created_at: datetime = Field(default_factory=utcnow)
 
 

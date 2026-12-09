@@ -8,6 +8,8 @@ import logging
 from sqlmodel import select
 
 from . import ai, events, notify
+from . import search as websearch
+from .config import get_setting
 from .db import session_scope
 from .models import Alert, Candidate, CandidateStatus, Item, ItemStatus, Offer, utcnow
 from .research import comparison_listings
@@ -89,6 +91,19 @@ async def _check_candidate(cand_id: int, search: bool) -> dict:
         # 2) comparison sites -> new shops
         comp, errs = await comparison_listings(cand.search_query or cand.title, item.region, cand.title)
         summary["errors"] += errs
+        # 2b) search backend: look for new shops at most every `search_discovery_hours`
+        if websearch.is_configured() and _discovery_due(cand):
+            with session_scope() as s:
+                known = set(s.exec(select(Offer.url).where(Offer.candidate_id == cand_id)).all())
+            more, errs = await websearch.discover_offers(cand.title, cand.search_query, item.region, item.currency,
+                                                         exclude=known)
+            comp += more
+            summary["errors"] += errs
+            with session_scope() as s:
+                c = s.get(Candidate, cand_id)
+                c.last_discovery = utcnow()
+                s.add(c)
+                s.commit()
         # 3) second-hand marketplaces
         used_listings = []
         if item.allow_used:
@@ -101,6 +116,9 @@ async def _check_candidate(cand_id: int, search: bool) -> dict:
             cand = s.get(Candidate, cand_id)
             for l in comp + used_listings:
                 off, created, old_price, old_avail = upsert_offer(s, cand, l)
+                if created and l.extra.get("error"):
+                    off.error = l.extra["error"][:300]
+                    s.add(off)
                 summary["new_offers"] += int(created)
                 alerts += evaluate_offer(s, item, cand, off, created, old_price, old_avail)
 
@@ -108,6 +126,13 @@ async def _check_candidate(cand_id: int, search: bool) -> dict:
     await _dispatch(alerts)
     events.publish("candidate", id=cand_id, item_id=item.id)
     return summary
+
+
+def _discovery_due(cand: Candidate) -> bool:
+    if cand.last_discovery is None:
+        return True
+    last = cand.last_discovery if cand.last_discovery.tzinfo else cand.last_discovery.replace(tzinfo=utcnow().tzinfo)
+    return (utcnow() - last).total_seconds() >= float(get_setting("search_discovery_hours")) * 3600
 
 
 async def _filter_used(cand: Candidate, item: Item, listings: list) -> list:

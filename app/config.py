@@ -35,6 +35,13 @@ class Env(BaseSettings):
     ai_web_search: bool = True  # enable OpenRouter web plugin during research
     ai_web_max_results: int = 8
 
+    # Search backend (all optional; results from every configured provider are merged)
+    searxng_url: str = ""            # self-hosted SearXNG, e.g. http://searxng:8080 (JSON format enabled)
+    brave_api_key: str = ""          # https://api-dashboard.search.brave.com (free tier)
+    serpapi_key: str = ""            # https://serpapi.com – Google Shopping results with prices
+    search_max_results: int = 20
+    search_discovery_hours: int = 24 # how often tracking looks for new shops per product
+
     # Defaults
     default_region: str = "CH"  # CH | DE | AT
     default_currency: str = "CHF"
@@ -67,6 +74,11 @@ env = Env()
 # Keys that may be overridden from the Settings page (stored in the DB).
 EDITABLE_SETTINGS: dict[str, str] = {
     "ai_provider": "str",
+    "searxng_url": "str",
+    "brave_api_key": "secret",
+    "serpapi_key": "secret",
+    "search_max_results": "int",
+    "search_discovery_hours": "int",
     "claude_code_path": "str",
     "claude_code_model": "str",
     "claude_code_cheap_model": "str",

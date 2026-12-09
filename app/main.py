@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from sqlmodel import Session, delete, select
 
 from . import ai, events, notify, research, sales, tracker
+from . import search as websearch
 from .config import EDITABLE_SETTINGS, env, get_setting
 from .db import get_session, init_db, write_setting
 from .models import (Alert, Candidate, CandidateStatus, Item, ItemStatus, Offer, PricePoint, SaleDeal,
@@ -471,6 +472,15 @@ async def test_ai():
     return {"provider": ai.provider(), "model": ai.model_label(), "reply": reply.strip()[:100]}
 
 
+@app.post("/api/settings/test-search")
+async def test_search():
+    if not websearch.is_configured():
+        raise HTTPException(400, "No search provider configured")
+    results, errors = await websearch.search("Sony WH-1000XM5 kaufen", get_setting("default_region"), n=5)
+    return {"providers": websearch.providers(), "results": len(results), "errors": errors,
+            "sample": [{"title": r.title, "url": r.url, "provider": r.provider, "price": r.price} for r in results[:5]]}
+
+
 @app.post("/api/worker/run")
 def run_worker():
     spawn(tracker.check_all())
@@ -484,6 +494,7 @@ def status(s: Session = Depends(get_session)):
         "ai": ai.is_configured(),
         "model": ai.model_label(),
         "provider": ai.provider(),
+        "search": websearch.providers(),
         "notify": notify.channels(),
         "next_check": job.next_run_time.isoformat() if job and job.next_run_time else None,
         "next_sale_check": (lambda j: j.next_run_time.isoformat() if j and j.next_run_time else None)(scheduler.get_job("check_sales")),

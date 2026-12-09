@@ -11,3 +11,15 @@ services:
     env_file: .env
     volumes:
       - ./data:/app/data
+
+  # Optional free meta search engine for more shop results:
+  #   docker compose --profile searxng up -d   and set SEARXNG_URL=http://searxng:8080
+  searxng:
+    image: searxng/searxng:latest
+    profiles: ["searxng"]
+    container_name: personnal-shopper-searxng
+    restart: unless-stopped
+    volumes:
+      - ./searxng:/etc/searxng
+    environment:
+      - SEARXNG_BASE_URL=http://searxng:8080/

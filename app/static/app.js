@@ -425,11 +425,26 @@ async function viewSettings() {
   };
   $("#view").innerHTML = `<h1>Settings</h1>
     <form id="settings-form">
-      <div class="card"><h3>AI (OpenRouter)</h3><div class="grid cols-2" style="margin-top:8px">
+      <div class="card"><h3>AI provider</h3><div class="grid cols-2" style="margin-top:8px">
+        <label>Use<select name="ai_provider">
+          <option value="openrouter" ${s.ai_provider.value === "openrouter" ? "selected" : ""}>OpenRouter (API key, pay per use)</option>
+          <option value="claude_code" ${s.ai_provider.value === "claude_code" ? "selected" : ""}>Claude Code (your Claude Pro/Max subscription)</option>
+        </select></label>
+        <div class="small muted" style="align-self:end">Claude Code mode runs your local <code>claude</code> CLI headless. Requests count against your subscription's usage limits, never API billing.</div>
+        ${field("ai_web_search", "Let the AI search the web during research (recommended)")}
+        <div class="row"><button type="button" id="test-ai">Test AI connection</button><span class="small muted">save first</span></div>
+      </div></div>
+      <div class="card" data-provider="claude_code"><h3>Claude Code (subscription)</h3><div class="grid cols-2" style="margin-top:8px">
+        ${field("claude_code_path", "Path to the claude CLI", "default: claude (from PATH)")}
+        ${field("claude_code_oauth_token", "OAuth token (optional)", "Only needed if this app can't use your normal login (server, Docker): run <code>claude setup-token</code> and paste it here.")}
+        ${field("claude_code_model", "Research & advice model", "alias (sonnet, opus, haiku) or full model id")}
+        ${field("claude_code_cheap_model", "Model for background filtering", "e.g. haiku")}
+        ${field("claude_code_background", "Also use it for background tasks (listing filter, sale-deal rating). Turn off to save usage; keyword matching is used instead.")}
+      </div></div>
+      <div class="card" data-provider="openrouter"><h3>OpenRouter</h3><div class="grid cols-2" style="margin-top:8px">
         ${field("openrouter_api_key", "OpenRouter API key", 'Get one at openrouter.ai/keys')}
         ${field("ai_model", "Research model", "Any OpenRouter model id, e.g. anthropic/claude-opus-5.5")}
         ${field("ai_cheap_model", "Cheap model for filtering listings", "e.g. anthropic/claude-haiku-5.5")}
-        ${field("ai_web_search", "Let the AI search the web during research (recommended)")}
       </div></div>
       <div class="card"><h3>Defaults & worker</h3><div class="grid cols-4" style="margin-top:8px">
         ${field("default_region", "Default region (CH/DE/AT)")}
@@ -446,6 +461,9 @@ async function viewSettings() {
       <div class="row" style="margin-top:8px"><button type="button" id="test-notify">Send test notification</button></div></div>
       <button class="primary">Save settings</button>
     </form>`;
+  const prov = $("#settings-form").elements.ai_provider;
+  const showProvider = () => document.querySelectorAll("[data-provider]").forEach((c) => (c.style.display = c.dataset.provider === prov.value ? "" : "none"));
+  prov.onchange = showProvider; showProvider();
   $("#settings-form").onsubmit = async (e) => {
     e.preventDefault();
     const body = {};
@@ -456,6 +474,11 @@ async function viewSettings() {
     }
     await api("/settings", { method: "PUT", body });
     toast("Saved"); render();
+  };
+  $("#test-ai").onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "testing…";
+    try { const r = await api("/settings/test-ai", { body: {} }); toast(`✅ ${r.model} answered: ${r.reply}`); }
+    finally { e.target.disabled = false; e.target.textContent = "Test AI connection"; }
   };
   $("#test-notify").onclick = async () => { const r = await api("/settings/test-notify", { body: {} }); toast("Sent via " + (r.sent.join(", ") || "nothing – check settings")); };
 }

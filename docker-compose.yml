@@ -1,6 +1,9 @@
 services:
   shopper:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_CLAUDE_CODE: "true"   # set to "false" if you only use OpenRouter
     container_name: personnal-shopper
     restart: unless-stopped
     ports:

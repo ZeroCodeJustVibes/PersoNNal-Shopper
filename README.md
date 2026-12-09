@@ -48,6 +48,16 @@ Add or upgrade dependencies with `uv add <pkg>` / `uv lock --upgrade` and commit
 
 Alternative: [ntfy](https://ntfy.sh) – set `NTFY_URL=https://ntfy.sh/<secret-topic>` and subscribe in the ntfy app.
 
+### Use your Claude Pro/Max subscription (Claude Code) instead of an API key
+
+Settings → **AI provider → Claude Code**. The app then runs your local [Claude Code](https://claude.com/claude-code) CLI headless (`claude -p`). Requests go through your normal Claude login and count against your **subscription's usage limits**, not API billing.
+
+- **Running with uv on your PC/NAS** where `claude` is installed and logged in: nothing else to do. Click *Test AI connection*.
+- **Docker / headless server**: on a machine where you're logged in, run `claude setup-token`, then put the token in `.env` as `CLAUDE_CODE_OAUTH_TOKEN=...` (or paste it in Settings). The Docker image includes the Claude Code CLI (build arg `INSTALL_CLAUDE_CODE=true`).
+- **Usage**: research and advice use `claude_code_model` (default `sonnet`). Background work (filtering marketplace listings, rating sale deals) uses `claude_code_cheap_model` (default `haiku`) and can be turned off to save usage. Keyword matching is used instead. If the usage limit is hit, the error appears in the UI and the next scheduled run retries.
+- **How the CLI is run**: in an empty working directory, with only `WebSearch`/`WebFetch` for research and no tools otherwise (it cannot run commands or touch files), and without `--bare` (which would disable subscription login). `ANTHROPIC_API_KEY` is removed from its environment, so a key set elsewhere can never silently switch billing to the API.
+- The token is a credential for your Claude account: keep `.env` private and don't expose this app publicly without `APP_PASSWORD`.
+
 ### Models
 Defaults: `anthropic/claude-opus-5.5` (research and advice), `anthropic/claude-haiku-5.5` (listing filter). Any OpenRouter model id works. Check the exact ids at https://openrouter.ai/models. Research uses OpenRouter's `web` plugin, which costs a little extra per request; you can turn it off in Settings.
 
@@ -82,7 +92,8 @@ app/
   sales.py        sale radar: scan sale pages, AI relevance rating, grouped alerts
   store.py        offers / price points / alert rules (dedup 24h)
   pricing.py      stats, FX normalisation, buy/wait heuristic
-  ai.py           OpenRouter client + prompts
+  ai.py           provider switch (OpenRouter / Claude Code) + prompts
+  claude_code.py  headless Claude Code CLI backend (subscription)
   notify.py       Telegram + ntfy
   sources/        one module per site + generic JSON-LD extractor + sale-page parser
   static/         vanilla-JS single page app (no build step)

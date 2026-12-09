@@ -454,6 +454,19 @@ async def test_notify():
     return {"sent": sent}
 
 
+@app.post("/api/settings/test-ai")
+async def test_ai():
+    """Tiny round trip to check the configured provider (and the Claude Code login)."""
+    if not ai.is_configured():
+        raise HTTPException(400, "AI provider not configured (no API key, or claude CLI not found)")
+    try:
+        reply = await ai.chat([{"role": "system", "content": "Answer with exactly one word."},
+                               {"role": "user", "content": "Say OK."}], cheap=True, max_tokens=20)
+    except ai.AIError as e:
+        raise HTTPException(502, str(e)) from e
+    return {"provider": ai.provider(), "model": ai.model_label(), "reply": reply.strip()[:100]}
+
+
 @app.post("/api/worker/run")
 def run_worker():
     spawn(tracker.check_all())
@@ -465,7 +478,8 @@ def status(s: Session = Depends(get_session)):
     job = scheduler.get_job("check_all")
     return {
         "ai": ai.is_configured(),
-        "model": get_setting("ai_model"),
+        "model": ai.model_label(),
+        "provider": ai.provider(),
         "notify": notify.channels(),
         "next_check": job.next_run_time.isoformat() if job and job.next_run_time else None,
         "next_sale_check": (lambda j: j.next_run_time.isoformat() if j and j.next_run_time else None)(scheduler.get_job("check_sales")),

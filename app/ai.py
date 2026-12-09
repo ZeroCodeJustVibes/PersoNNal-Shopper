@@ -1,8 +1,8 @@
-"""LLM access through OpenRouter (OpenAI-compatible chat completions).
+"""LLM access. Two providers (Settings → AI provider):
 
-Any OpenRouter model works (Claude, GPT, Gemini, ...). Research uses OpenRouter's
-`web` plugin so the model can look up current products, shops and prices instead of
-relying on training data.
+- "openrouter": OpenRouter chat completions (any model; web plugin for research).
+- "claude_code": your local Claude Code CLI in headless mode, i.e. your Claude Pro/Max
+  subscription (WebSearch/WebFetch tools for research). See claude_code.py.
 """
 from __future__ import annotations
 
@@ -22,17 +22,49 @@ class AIError(Exception):
     pass
 
 
-def is_configured() -> bool:
+def provider() -> str:
+    return (get_setting("ai_provider") or "openrouter").strip().lower()
+
+
+def is_configured(cheap: bool = False) -> bool:
+    """AI usable? `cheap=True` asks about the high-volume background tasks (listing filter,
+    sale-deal scoring), which can be switched off for Claude Code to save subscription usage."""
+    if provider() == "claude_code":
+        from . import claude_code
+
+        if cheap and not get_setting("claude_code_background"):
+            return False
+        return claude_code.binary() is not None
     return bool(get_setting("openrouter_api_key"))
 
 
-async def chat(messages: list[dict], *, model: Optional[str] = None, web: bool = False,
+def model_label() -> str:
+    if provider() == "claude_code":
+        return f"Claude Code · {get_setting('claude_code_model')}"
+    return get_setting("ai_model")
+
+
+async def chat(messages: list[dict], *, cheap: bool = False, web: bool = False,
                max_tokens: int = 8000, temperature: Optional[float] = None) -> str:
+    if provider() == "claude_code":
+        from . import claude_code
+
+        model = get_setting("claude_code_cheap_model" if cheap else "claude_code_model")
+        try:
+            return await claude_code.complete(messages, model=model, web=web)
+        except claude_code.ClaudeCodeError as e:
+            raise AIError(str(e)) from e
+    model = (get_setting("ai_cheap_model") if cheap else None) or get_setting("ai_model")
+    return await _openrouter(messages, model=model, web=web, max_tokens=max_tokens, temperature=temperature)
+
+
+async def _openrouter(messages: list[dict], *, model: str, web: bool, max_tokens: int,
+                      temperature: Optional[float]) -> str:
     key = get_setting("openrouter_api_key")
     if not key:
         raise AIError("No OpenRouter API key configured (Settings or OPENROUTER_API_KEY).")
     body: dict[str, Any] = {
-        "model": model or get_setting("ai_model"),
+        "model": model,
         "messages": messages,
         "max_tokens": max_tokens,
     }
@@ -182,7 +214,7 @@ models or generations are NOT matches. Reply with JSON only: {"matches": [indice
 
 async def filter_listings(product: str, listings: list) -> Optional[list[int]]:
     """Return indices of listings that match `product`, or None if the AI is unavailable."""
-    if not listings or not is_configured():
+    if not listings or not is_configured(cheap=True):
         return None
     rows = "\n".join(f"{i}. {l.title} — {l.price if l.price is not None else '?'} {l.currency} ({l.source}, {l.condition})"
                      for i, l in enumerate(listings))
@@ -190,7 +222,7 @@ async def filter_listings(product: str, listings: list) -> Optional[list[int]]:
         reply = await chat(
             [{"role": "system", "content": FILTER_SYSTEM},
              {"role": "user", "content": f"Wanted product: {product}\n\nListings:\n{rows}"}],
-            model=get_setting("ai_cheap_model") or None, max_tokens=1500,
+            cheap=True, max_tokens=1500,
         )
         data = extract_json(reply)
         idx = data.get("matches", []) if isinstance(data, dict) else data
@@ -242,7 +274,7 @@ Reply with JSON only: {"deals": [{"i": index, "score": 0-100, "item_id": shoppin
 
 async def score_deals(items: list, interests: str, deals: list) -> Optional[list[dict]]:
     """Return [{"i", "score", "item_id", "reason"}] or None when AI is unavailable/failed."""
-    if not deals or not is_configured():
+    if not deals or not is_configured(cheap=True):
         return None
     shopping = "\n".join(
         f"[{it.id}] {it.name} — for: {it.purpose or '-'}; quality: {it.quality or '-'}; "
@@ -256,7 +288,7 @@ async def score_deals(items: list, interests: str, deals: list) -> Optional[list
         reply = await chat(
             [{"role": "system", "content": DEAL_SYSTEM},
              {"role": "user", "content": f"Shopping list:\n{shopping}\n\nInterest profile:\n{interests or '(none)'}\n\nSale products:\n{rows}"}],
-            model=get_setting("ai_cheap_model") or None, max_tokens=6000,
+            cheap=True, max_tokens=6000,
         )
         data = extract_json(reply)
         rows_out = data.get("deals", []) if isinstance(data, dict) else data

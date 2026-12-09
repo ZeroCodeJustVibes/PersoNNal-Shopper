@@ -19,6 +19,14 @@ class Env(BaseSettings):
     app_user: str = "admin"
     app_password: str = ""
 
+    # AI provider: "openrouter" (API key) or "claude_code" (local Claude Code CLI = your Claude subscription)
+    ai_provider: str = "openrouter"
+    claude_code_path: str = "claude"
+    claude_code_model: str = "sonnet"        # alias (sonnet/opus/haiku) or full model id
+    claude_code_cheap_model: str = "haiku"
+    claude_code_background: bool = True      # also use it for listing filter + sale scoring
+    claude_code_oauth_token: str = ""        # from `claude setup-token` (servers/Docker)
+
     # AI (OpenRouter, OpenAI-compatible)
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
@@ -58,6 +66,12 @@ env = Env()
 
 # Keys that may be overridden from the Settings page (stored in the DB).
 EDITABLE_SETTINGS: dict[str, str] = {
+    "ai_provider": "str",
+    "claude_code_path": "str",
+    "claude_code_model": "str",
+    "claude_code_cheap_model": "str",
+    "claude_code_background": "bool",
+    "claude_code_oauth_token": "secret",
     "openrouter_api_key": "secret",
     "ai_model": "str",
     "ai_cheap_model": "str",

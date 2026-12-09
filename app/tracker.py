@@ -60,9 +60,9 @@ async def _check_candidate(cand_id: int, search: bool) -> dict:
             off = s.get(Offer, off_id)
             if err is not None:
                 status = getattr(err, "status", None)
-                if status in (404, 410) and off.source in USED_SOURCES:
+                if status in (404, 410):
                     off.active = False
-                    off.error = "listing gone (sold or removed)"
+                    off.error = "listing gone (sold or removed)" if off.source in USED_SOURCES else "page gone (HTTP 404)"
                 else:
                     off.error = str(err)[:300]
                 off.last_checked = utcnow()

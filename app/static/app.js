@@ -265,13 +265,14 @@ function candCard(c, it) {
     ${thumb}
     <div>
       <div class="row between">
-        <h3>${esc(c.title)} ${verdict ? `<span class="pill ${verdict}">${verdict.toUpperCase()}</span>` : ""}</h3>
+        <h3><a href="${esc(c.link.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)}</a> ${verdict ? `<span class="pill ${verdict}">${verdict.toUpperCase()}</span>` : ""}</h3>
         <div class="row">
           ${c.status === "pending" ? `<button class="ok" data-act="approve">✓ Approve</button><button class="bad" data-act="decline">✕ Decline</button>` : ""}
           ${c.status === "approved" ? `<button data-act="check">↻ Check</button><button data-act="advise">🤖 Advice</button><button data-act="reset" title="Back to review">↩</button>` : ""}
           ${c.status === "declined" ? `<span class="muted small">${esc(c.decline_reason)}</span><button data-act="reset">↩ Undo</button>` : ""}
         </div>
       </div>
+      ${productLink(c.link)}
       ${c.reasoning ? `<div class="small">${esc(c.reasoning)}</div>` : ""}
       ${c.status !== "declined" ? `<div class="grid cols-2">${list(c.pros, "pros")}${list(c.cons, "cons")}</div>` : ""}
       <div class="stats">
@@ -292,6 +293,19 @@ function candCard(c, it) {
       ${c.offers.length ? `<details ${c.status !== "declined" ? "open" : ""}><summary>${active.length} offers${c.offers.length > active.length ? ` (+${c.offers.length - active.length} hidden)` : ""}</summary>${offerTable(c, it)}</details>` : `<div class="muted small">No offers found yet.</div>`}
       ${c.status === "approved" ? `<div class="row small" style="margin-top:6px"><input placeholder="Add a shop/listing URL to watch" data-new-offer style="flex:1"><select data-new-cond><option>new</option><option>used</option></select><button data-act="add-offer">+ Watch URL</button></div>` : ""}
     </div></div>`;
+}
+
+const LINK_KIND = {
+  verified: ["ok", "price checked"],
+  comparison: ["", "price comparison"],
+  unverified: ["watch", "shop page, not checked"],
+  search: ["", "no product page found yet"],
+};
+function productLink(link) {
+  const [cls, hint] = LINK_KIND[link.kind] || ["", ""];
+  return `<div class="row small" style="margin:4px 0">
+    <a class="btn link-btn" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">🔗 ${esc(link.label)}</a>
+    <span class="pill ${cls === "ok" ? "on" : cls}">${hint}</span></div>`;
 }
 
 function offerTable(c, it) {
@@ -390,7 +404,7 @@ async function viewTracking() {
     ${details.map((it) => it.candidates.filter((c) => c.status === "approved").map((c) => {
       const st = c.stats, v = c.advice_verdict || st.heuristic.verdict;
       const hit = st.current_new != null && c.target_price && st.current_new <= c.target_price;
-      return `<tr><td><a href="#/item/${it.id}"><b>${esc(it.name)}</b></a><div class="small">${esc(c.title)}</div></td>
+      return `<tr><td><a href="#/item/${it.id}"><b>${esc(it.name)}</b></a><div class="small"><a href="${esc(c.link.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)} ↗</a></div></td>
         <td><span class="pill ${v}">${v.toUpperCase()}</span></td>
         <td class="num" ${hit ? 'style="color:var(--ok);font-weight:700"' : ""}>${money(st.current_new, it.currency)}</td>
         <td class="num" style="color:var(--used)">${it.allow_used ? money(st.current_used, it.currency) : "–"}</td>

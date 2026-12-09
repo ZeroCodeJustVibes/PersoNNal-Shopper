@@ -149,8 +149,9 @@ Your job: turn a shopping-list entry into 3-6 concrete, currently purchasable pr
 Rules:
 - Use web search to check that products are current (not discontinued) and to find real prices.
 - Prefer shops that deliver to {region_name}. Typical shops: {shops}.
-- For each candidate give up to 4 direct product-page URLs at shops (not search pages) when you
-  are confident they exist. Never invent URLs; leave the list empty if unsure.
+- EVERY candidate must come with 1-4 direct product-page URLs (one product per page, not search or
+  category pages) at shops, preferably ones you saw in your web search results. If no shop page can be
+  found, give the manufacturer's product page. Never construct or guess URL patterns.
 - `search_query` must be a short query (brand + model number) that finds exactly this product
   on price comparison sites and classifieds.
 - Prices in {currency}. Be honest about trade-offs.
@@ -307,3 +308,23 @@ async def score_deals(items: list, interests: str, deals: list) -> Optional[list
     except Exception as e:  # noqa: BLE001
         log.warning("AI deal scoring failed, using keyword matching: %s", e)
         return None
+
+
+LINKS_SYSTEM = """Find where this exact product can be bought online by a buyer in {region_name}.
+Use web search. Return direct product-page URLs (one product per page; no search, category or
+comparison-overview pages) at shops that deliver to {region_name}; if you find none, the manufacturer's
+product page. Only URLs you actually saw in search results - never construct or guess them.
+Reply with JSON only: {{"links": [{{"url": "https://...", "shop": "", "price": number|null, "currency": "{currency}"}}]}}"""
+
+
+async def find_links(title: str, search_query: str, region: str, currency: str) -> list[dict]:
+    """Targeted web search for product pages of one candidate (used when research produced no usable link)."""
+    region_name, cur, _ = REGION_INFO.get(region, REGION_INFO["DE"])
+    reply = await chat(
+        [{"role": "system", "content": LINKS_SYSTEM.format(region_name=region_name, currency=currency or cur)},
+         {"role": "user", "content": f"Product: {title}\nSearch terms: {search_query or title}"}],
+        web=True, max_tokens=2000,
+    )
+    data = extract_json(reply)
+    links = data.get("links", []) if isinstance(data, dict) else data
+    return [l for l in links if isinstance(l, dict) and str(l.get("url", "")).startswith("http")][:5]

@@ -21,6 +21,7 @@ from .config import EDITABLE_SETTINGS, env, get_setting
 from .db import get_session, init_db, write_setting
 from .models import (Alert, Candidate, CandidateStatus, Item, ItemStatus, Offer, PricePoint, SaleDeal,
                      SaleWatch, utcnow)
+from .links import primary_link
 from .pricing import candidate_stats, effective_price
 from .sources import FetchError, refresh_offer
 from .sources.base import Listing, host_of
@@ -191,7 +192,10 @@ def _candidate_detail(s: Session, c: Candidate, currency: str) -> dict:
     for o in offers:
         rows.append({**o.model_dump(), "effective_price": effective_price(o, currency)})
     rows.sort(key=lambda r: (not r["active"], r["effective_price"] is None, r["effective_price"] or 0))
-    return {**c.model_dump(), "offers": rows, "stats": st}
+    item = s.get(Item, c.item_id)
+    link = primary_link(offers, query=c.search_query or c.title, region=item.region if item else "CH",
+                        currency=currency)
+    return {**c.model_dump(), "offers": rows, "stats": st, "link": link}
 
 
 # ------------------------------------------------------------------ items

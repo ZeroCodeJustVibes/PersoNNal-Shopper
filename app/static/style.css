@@ -98,3 +98,6 @@ details summary { cursor: pointer; color: var(--muted); margin: 6px 0; }
 .deal-img img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .deal-badge { position: absolute; top: 6px; left: 6px; background: var(--bad); color: #fff; font-weight: 700; font-size: 13px; padding: 2px 7px; border-radius: 6px; }
 .deal-price { font-size: 17px; font-weight: 700; color: var(--bad); }
+.btn.link-btn { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.btn.link-btn:hover { background: var(--accent-2); text-decoration: none; }
+h3 a { color: inherit; }

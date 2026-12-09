@@ -43,6 +43,7 @@ async def _verify(url: str, fallback: Listing) -> Listing:
             got = await refresh_offer(url)
         except FetchError as e:
             fallback.extra["error"] = str(e)
+            fallback.extra["dead"] = e.status in (404, 410)  # made-up or removed page
             return fallback
         except Exception as e:  # noqa: BLE001
             fallback.extra["error"] = f"{type(e).__name__}: {e}"
@@ -68,6 +69,41 @@ async def comparison_listings(query: str, region: str, title: str, min_score: fl
                          for l in r.listings if l.price), key=lambda x: -x[0])
         out += [l for sc, l in scored if sc >= min_score][:per_source]
     return out, errors
+
+
+def _keep_alive(listings: list[Listing], notes: list[str]) -> list[Listing]:
+    alive = []
+    for l in listings:
+        if l.extra.get("dead"):
+            notes.append(f"Dropped dead link (404) suggested by the AI: {l.url}")
+        else:
+            alive.append(l)
+    return alive
+
+
+async def _find_more_links(cand: Candidate, item: Item, notes: list[str]) -> list[Listing]:
+    try:
+        links = await ai.find_links(cand.title, cand.search_query, item.region, item.currency)
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"Link search for {cand.title} failed: {e}")
+        return []
+    raw = [Listing(source="shop", shop=str(l.get("shop") or host_of(l["url"])), title=cand.title, url=str(l["url"]),
+                   price=_num(l.get("price")), currency=str(l.get("currency") or item.currency)) for l in links]
+    return _keep_alive(list(await asyncio.gather(*(_verify(l.url, l) for l in raw))), notes)
+
+
+def _save_listings(cand_id: int, listings: list[Listing]) -> None:
+    with session_scope() as s:
+        cand = s.get(Candidate, cand_id)
+        for l in listings:
+            off, *_ = upsert_offer(s, cand, l)
+            if l.extra.get("error"):
+                off.error = l.extra["error"][:300]
+                s.add(off)
+            if not cand.image_url and l.image_url:
+                cand.image_url = l.image_url
+        s.add(cand)
+        s.commit()
 
 
 def _clear_pending(s: Session, item_id: int) -> None:
@@ -169,17 +205,11 @@ async def _run(item_id: int) -> None:
         # 2) price comparison sites
         comp, errs = await comparison_listings(cand.search_query, item.region, cand.title)
         notes += errs
-        with session_scope() as s:
-            cand = s.get(Candidate, cand.id)
-            for l in list(verified) + comp:
-                off, *_ = upsert_offer(s, cand, l)
-                if l.extra.get("error"):
-                    off.error = l.extra["error"][:300]
-                    s.add(off)
-                if not cand.image_url and l.image_url:
-                    cand.image_url = l.image_url
-            s.add(cand)
-            s.commit()
+        found = _keep_alive(list(verified), notes) + comp
+        # 3) no usable link at all -> dedicated AI web search for product pages
+        if not found and ai.is_configured():
+            found = await _find_more_links(cand, item, notes)
+        _save_listings(cand.id, found)
         events.publish("item", id=item_id)
 
     with session_scope() as s:

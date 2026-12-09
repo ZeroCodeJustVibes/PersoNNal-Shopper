@@ -8,3 +8,4 @@ os.environ["OPENROUTER_API_KEY"] = ""
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["APP_PASSWORD"] = ""
 os.environ["REQUEST_DELAY_SECONDS"] = "0"
+os.environ["FREE_SEARCH"] = "false"  # no live web search in tests

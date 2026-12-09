@@ -66,19 +66,18 @@ Without an API key the app still works in a reduced mode: the item name is searc
 
 ## Search backend (more shops)
 
-The comparison sites only list the shops they partner with. A search backend adds every shop the web knows about. Pick one or more; results are merged:
+The comparison sites only list the shops they partner with. A search backend adds every shop the web knows about. Results from all enabled providers are merged:
 
-| Provider | Cost | What it adds |
+| Provider | Setup | What it adds |
 |---|---|---|
-| **SearXNG** (self-hosted metasearch: Google, Bing, DuckDuckGo, Qwant…) | free | general web results |
-| **Brave Search API** | free tier, then paid | own independent index, sometimes with prices |
-| **SerpAPI** Google Shopping | small free tier, then paid | merchant offers with prices from many shops |
+| **Free web search** (`ddgs` library: Bing, DuckDuckGo, Google, Brave, Mojeek, Yahoo) | none, on by default, installed by `uv sync` | general web results |
+| **Brave Search API** | API key (free tier, then paid) | own independent index, sometimes with prices |
+| **SerpAPI** Google Shopping | API key (small free tier, then paid) | merchant offers with prices from many shops |
+| **SearXNG** | your own instance | general web results, fully self-hosted |
 
-Bundled SearXNG with Docker:
-```bash
-docker compose --profile searxng up -d
-```
-Then set `SEARXNG_URL=http://searxng:8080` (Settings → Search backend), and change `server.secret_key` in `searxng/settings.yml`. Any other SearXNG instance works too if its `search.formats` include `json`.
+The free web search scrapes the public search pages, so it can be rate-limited if used heavily. With the default discovery interval it stays at a few searches per item per day. If results get thin, add a Brave or SerpAPI key in Settings → Search backend.
+
+(Docker users can start a bundled SearXNG with `docker compose --profile searxng up -d` and set `SEARXNG_URL=http://searxng:8080`.)
 
 How it's used:
 - **Research:** the top results are given to the AI as grounding, so it suggests current products with real shop URLs. Afterwards, each candidate is searched (`<product> kaufen`). Each hit that looks like a product page of that product (no reviews, forums, category or search pages, one page per shop) is opened, and its price is read from the page itself. Pages whose title doesn't match the product are dropped. Google Shopping prices are used only when the page has no structured price, and are marked as such.

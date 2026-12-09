@@ -1,6 +1,7 @@
 """Pluggable search backend: finds more shops and product pages than the comparison sites alone.
 
 Providers (any combination; results are merged and de-duplicated):
+- free web search via the `ddgs` library (MIT; Bing/DuckDuckGo/Google/Brave/Mojeek/Yahoo; no key, on by default)
 - SearXNG (self-hosted metasearch: Google, Bing, DuckDuckGo, ... ; free)
 - Brave Search API (independent index; free tier)
 - SerpAPI Google Shopping (structured offers with prices from many shops)
@@ -26,9 +27,9 @@ from .sources.generic import fetch_product
 log = logging.getLogger("shopper.search")
 
 REGION = {
-    "CH": {"lang": "de-CH", "country": "ch", "gl": "ch", "google_domain": "google.ch", "tld": ".ch", "buy": "kaufen"},
-    "DE": {"lang": "de-DE", "country": "de", "gl": "de", "google_domain": "google.de", "tld": ".de", "buy": "kaufen"},
-    "AT": {"lang": "de-AT", "country": "at", "gl": "at", "google_domain": "google.at", "tld": ".at", "buy": "kaufen"},
+    "CH": {"ddgs": "ch-de", "lang": "de-CH", "country": "ch", "gl": "ch", "google_domain": "google.ch", "tld": ".ch", "buy": "kaufen"},
+    "DE": {"ddgs": "de-de", "lang": "de-DE", "country": "de", "gl": "de", "google_domain": "google.de", "tld": ".de", "buy": "kaufen"},
+    "AT": {"ddgs": "at-de", "lang": "de-AT", "country": "at", "gl": "at", "google_domain": "google.at", "tld": ".at", "buy": "kaufen"},
 }
 
 # never product offers
@@ -57,6 +58,8 @@ class SearchResult:
 
 def providers() -> list[str]:
     out = []
+    if get_setting("free_search") and _ddgs_available():
+        out.append("web")
     if get_setting("searxng_url"):
         out.append("searxng")
     if get_setting("brave_api_key"):
@@ -71,6 +74,31 @@ def is_configured() -> bool:
 
 
 # ------------------------------------------------------------------ providers
+
+def _ddgs_available() -> bool:
+    try:
+        import ddgs  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _ddgs_text(q: str, region: str, n: int) -> list[dict]:
+    from ddgs import DDGS
+    try:
+        return DDGS(timeout=int(env.request_timeout)).text(q, region=REGION[region]["ddgs"], max_results=n)
+    except Exception as e:  # noqa: BLE001 - ddgs raises a generic exception for "nothing found"
+        if "no results" in str(e).lower():
+            return []
+        raise
+
+
+async def _web(c: httpx.AsyncClient, q: str, region: str, n: int) -> list[SearchResult]:
+    """Keyless metasearch (ddgs is synchronous -> run it in a thread)."""
+    rows = await asyncio.to_thread(_ddgs_text, q, region, n)
+    return [SearchResult(title=x.get("title", "") or "", url=x.get("href", "") or "", snippet=x.get("body", "") or "",
+                         provider="web") for x in rows or [] if x.get("href")]
+
 
 async def _searxng(c: httpx.AsyncClient, q: str, region: str, n: int) -> list[SearchResult]:
     base = get_setting("searxng_url").rstrip("/")
@@ -121,7 +149,7 @@ async def _serpapi_shopping(c: httpx.AsyncClient, q: str, region: str, n: int) -
     return out
 
 
-PROVIDERS = {"searxng": _searxng, "brave": _brave, "serpapi": _serpapi_shopping}
+PROVIDERS = {"web": _web, "searxng": _searxng, "brave": _brave, "serpapi": _serpapi_shopping}
 
 
 async def search(query: str, region: str = "CH", n: Optional[int] = None) -> tuple[list[SearchResult], list[str]]:

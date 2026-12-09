@@ -218,3 +218,17 @@ async def test_provider_response_parsing(monkeypatch):
     assert br[0].price == 279.9 and br[0].currency == "CHF"
     assert seen["api.search.brave.com"].headers["X-Subscription-Token"] == "k"
     assert [(r.url, r.price, r.shop, r.is_offer) for r in sp] == [("https://m.ch/xm5", 289.0, "Merchant", True)]
+
+
+async def test_free_web_provider(monkeypatch):
+    calls = []
+
+    def fake_text(q, region, n):
+        calls.append((q, search.REGION[region]["ddgs"], n))
+        return [{"title": "Sony WH-1000XM5", "href": "https://w.ch/p/xm5", "body": "ab CHF 279"}, {"title": "x"}]
+    monkeypatch.setattr(search, "_ddgs_text", fake_text)
+    monkeypatch.setattr(search, "get_setting", lambda k: {"free_search": True, "search_max_results": 20}.get(k, ""))
+    assert search.providers() == ["web"]
+    res, errors = await search.search("Sony WH-1000XM5 kaufen", "DE")
+    assert errors == [] and calls == [("Sony WH-1000XM5 kaufen", "de-de", 20)]
+    assert [(r.url, r.snippet, r.provider) for r in res] == [("https://w.ch/p/xm5", "ab CHF 279", "web")]

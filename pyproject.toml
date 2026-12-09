@@ -13,6 +13,7 @@ dependencies = [
     "apscheduler>=3.10,<4",
     "pydantic-settings>=2.4",
     "curl-cffi>=0.7", # browser TLS impersonation, helps against bot walls
+    "ddgs>=9.16.1",
 ]
 
 [project.optional-dependencies]

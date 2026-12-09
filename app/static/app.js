@@ -461,9 +461,10 @@ async function viewSettings() {
         ${field("ai_cheap_model", "Cheap model for filtering listings", "e.g. anthropic/claude-haiku-5.5")}
       </div></div>
       <div class="card"><h3>Search backend</h3>
-        <p class="small muted">Finds many more shops than the comparison sites alone. Each hit is opened and its price read from the product page. Configure one or more providers; results are merged.</p>
+        <p class="small muted">Finds many more shops than the comparison sites alone. Each hit is opened and its price read from the product page. The free web search needs no setup; the others are optional extras, results are merged.</p>
+        <div style="margin-top:8px">${field("free_search", "Free web search (Bing, DuckDuckGo, Google, … – no key needed)")}</div>
         <div class="grid cols-3" style="margin-top:8px">
-        ${field("searxng_url", "SearXNG URL (free, self-hosted)", "e.g. http://searxng:8080 with the bundled docker compose profile; JSON format must be enabled")}
+        ${field("searxng_url", "SearXNG URL (free, self-hosted)", "optional, only if you run one; JSON format must be enabled")}
         ${field("brave_api_key", "Brave Search API key", "free tier at api-dashboard.search.brave.com")}
         ${field("serpapi_key", "SerpAPI key (Google Shopping)", "serpapi.com, adds shop prices directly")}
         ${field("search_max_results", "Results per search", "", "number")}

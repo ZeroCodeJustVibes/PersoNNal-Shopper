@@ -172,7 +172,7 @@ REGION_INFO = {
 }
 
 
-async def research(item, declined: list, approved: list, extra_hint: str = "") -> dict:
+async def research(item, declined: list, approved: list, extra_hint: str = "", conversation: str = "") -> dict:
     region_name, cur, shops = REGION_INFO.get(item.region, REGION_INFO["DE"])
     lines = [
         f"Item: {item.name}",
@@ -190,6 +190,9 @@ async def research(item, declined: list, approved: list, extra_hint: str = "") -
         lines += [f"- {c.title}" + (f" — reason: {c.decline_reason}" if c.decline_reason else "") for c in declined]
     if item.feedback:
         lines.append(f"User feedback to refine the search: {item.feedback}")
+    if conversation:
+        lines.append("Conversation with the user while reviewing earlier suggestions (most recent last; "
+                     "take their wishes into account):\n" + conversation)
     if extra_hint:
         lines.append(extra_hint)
     reply = await chat(
@@ -205,6 +208,74 @@ async def research(item, declined: list, approved: list, extra_hint: str = "") -
     if not isinstance(data, dict) or not isinstance(data.get("candidates"), list):
         raise AIError("Model reply did not contain a candidates list")
     return data
+
+
+REVIEW_CHAT_SYSTEM = """You are the personal shopping assistant that researched product candidates for one
+item on the user's shopping list. The user is reviewing your suggestions and chats with you to understand
+them: why a product was picked, how candidates differ, which one fits best, what to look out for.
+
+You get the item, your research summary, every candidate (with id, status, your reasoning, pros/cons and
+the prices currently tracked) and the conversation so far.
+
+Rules:
+- Answer in the user's language, concisely and concretely (specs, real-world differences, price/value).
+  Refer to candidates by name. Use short paragraphs or "- " bullet lists, **bold** for emphasis; no tables,
+  no headings. Use web search when you need facts you don't have; say so when you are unsure.
+- Be honest: if another candidate or a product not on the list fits better, say it.
+- You cannot change anything yourself. When it would help, propose actions the user can apply with one click:
+  {{"type": "refine", "feedback": "instructions for a new research run, self-contained", "label": "short button text"}}
+  {{"type": "approve", "candidate_id": 0, "label": "..."}}
+  {{"type": "decline", "candidate_id": 0, "reason": "why, from the user's point of view", "label": "..."}}
+  {{"type": "set_target", "candidate_id": 0, "target_price": 0, "label": "..."}}
+  Only propose actions that follow from what the user said or asked; usually zero or one. Propose "refine"
+  when the user wants different or more options (another brand, lighter, cheaper, ...). Only use
+  candidate ids from the list.
+
+Reply with JSON only: {{"reply": "your answer", "actions": [...]}}"""
+
+ACTION_TYPES = {"refine", "approve", "decline", "set_target"}
+
+
+def _clean_actions(raw, candidate_ids: set[int]) -> list[dict]:
+    out = []
+    for a in raw if isinstance(raw, list) else []:
+        if not isinstance(a, dict) or a.get("type") not in ACTION_TYPES:
+            continue
+        a = {k: v for k, v in a.items() if k in ("type", "feedback", "candidate_id", "reason", "target_price", "label")}
+        if a["type"] == "refine":
+            if not str(a.get("feedback") or "").strip():
+                continue
+        else:
+            try:
+                a["candidate_id"] = int(a.get("candidate_id"))
+            except (TypeError, ValueError):
+                continue
+            if a["candidate_id"] not in candidate_ids:
+                continue
+            if a["type"] == "set_target":
+                try:
+                    a["target_price"] = float(a.get("target_price"))
+                except (TypeError, ValueError):
+                    continue
+        out.append(a)
+    return out[:4]
+
+
+async def review_chat(context: str, history: list[dict], candidate_ids: set[int]) -> dict:
+    """history: [{"role": "user"|"assistant", "content": str}, ...] ending with the user's new message.
+    Returns {"reply": str, "actions": [...]}."""
+    messages = [{"role": "system", "content": REVIEW_CHAT_SYSTEM.format()},
+                {"role": "user", "content": context},
+                {"role": "assistant", "content": "Understood. I have the item and all candidates in front of me."}]
+    messages += history
+    reply = await chat(messages, web=bool(get_setting("ai_web_search")), max_tokens=3000)
+    try:
+        data = extract_json(reply)
+    except AIError:
+        return {"reply": reply.strip(), "actions": []}  # model answered in plain text
+    if not isinstance(data, dict) or not str(data.get("reply") or "").strip():
+        return {"reply": reply.strip(), "actions": []}
+    return {"reply": str(data["reply"]).strip(), "actions": _clean_actions(data.get("actions"), candidate_ids)}
 
 
 FILTER_SYSTEM = """You check marketplace/price-comparison listings against a wanted product.

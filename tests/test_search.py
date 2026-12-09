@@ -106,7 +106,7 @@ async def test_research_uses_search_backend(monkeypatch):
     from app import ai
     orig = ai.research
 
-    async def research_fn(item, declined, approved, extra_hint=""):
+    async def research_fn(item, declined, approved, extra_hint="", **kw):
         hints.append(extra_hint)
         return await orig(item, declined, approved)
     monkeypatch.setattr(ai, "research", research_fn)

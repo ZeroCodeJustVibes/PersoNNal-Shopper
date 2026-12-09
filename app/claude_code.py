@@ -110,6 +110,16 @@ def parse_output(stdout: str, stderr: str, returncode: int) -> str:
     raise ClaudeCodeError(f"Claude Code failed: {detail}")
 
 
+def flatten(turns: list[dict]) -> str:
+    """One prompt for `claude -p`. A multi-turn conversation keeps who said what."""
+    if len(turns) <= 1:
+        return "\n\n".join(m["content"] for m in turns)
+    label = {"user": "User", "assistant": "Assistant"}
+    body = "\n\n".join(f"{label.get(m['role'], m['role'].title())}: {m['content']}" for m in turns[:-1])
+    return (f"<conversation_so_far>\n{body}\n</conversation_so_far>\n\n"
+            f"Reply to the user's latest message:\n{turns[-1]['content']}")
+
+
 async def complete(messages: list[dict], *, model: str, web: bool = False, timeout: float = 900) -> str:
     exe = binary()
     if not exe:
@@ -117,7 +127,7 @@ async def complete(messages: list[dict], *, model: str, web: bool = False, timeo
                               "Install it (https://claude.com/claude-code) or set its path in Settings.")
     system = "\n\n".join(m["content"] for m in messages if m.get("role") == "system") or \
         "You are a helpful assistant. Answer directly."
-    prompt = "\n\n".join(m["content"] for m in messages if m.get("role") != "system")
+    prompt = flatten([m for m in messages if m.get("role") != "system"])
     cmd = build_command(exe, system, model, web)
     async with _sem:
         proc = await asyncio.create_subprocess_exec(

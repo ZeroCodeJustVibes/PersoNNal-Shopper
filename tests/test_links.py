@@ -44,7 +44,7 @@ def test_ranking():
 def _setup(monkeypatch, find_links_result):
     calls = {"find_links": 0}
 
-    async def research_fn(item, declined, approved, extra_hint=""):
+    async def research_fn(item, declined, approved, extra_hint="", **kw):
         return {"candidates": [{"title": "Lowa Renegade GTX", "search_query": "Lowa Renegade GTX",
                                 "offers": [{"shop": "made-up", "url": "https://shop.example/does-not-exist"}]}]}
 

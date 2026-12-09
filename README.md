@@ -64,6 +64,14 @@ Defaults: `anthropic/claude-opus-5.5` (research and advice), `anthropic/claude-h
 
 Without an API key the app still works in a reduced mode: the item name is searched on comparison sites, and advice is rule-based.
 
+## Review chat
+
+Every item under review has a **💬 Ask the AI** panel (Review page and item page; the 💬 button on a candidate pre-fills a question about it). Ask why a product was picked, how candidates differ, or which fits your use best. The AI sees the item, its research summary, every candidate with reasoning, pros and cons, and the prices tracked right now.
+
+When it helps, the AI proposes one-click actions under its answer: **search again** with concrete instructions, **approve**/**decline** a candidate, or **set a target price**. Nothing changes until you click.
+
+The conversation is stored per item, and the next research run gets it, so "lighter, and no Bosch" carries over. Re-runs and applied actions appear as small notes in the chat. "Clear" deletes the conversation.
+
 ## Search backend (more shops)
 
 The comparison sites only list the shops they partner with. A search backend adds every shop the web knows about. Results from all enabled providers are merged:
@@ -110,6 +118,7 @@ Every site parser has a generic fallback that finds product links with a price n
 app/
   main.py         FastAPI: JSON API, SSE, static UI, APScheduler worker
   research.py     AI candidates → verify shop links → comparison sites → search backend
+  chat.py         review chat per item (context, history, one-click actions)
   search.py       search backend (SearXNG / Brave / SerpAPI), product-page discovery + verification
   tracker.py      periodic re-check, second-hand scan, AI listing filter, advice
   sales.py        sale radar: scan sale pages, AI relevance rating, grouped alerts

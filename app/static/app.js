@@ -81,6 +81,7 @@ function connectEvents() {
   es.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.type === "alert") toast("🔔 " + ev.title);
+    if (ev.type === "chat") { refreshChat(ev.item_id); return; }
     scheduleRerender();
   };
 }
@@ -187,6 +188,7 @@ async function viewItem(id) {
       <div class="small muted" style="margin-top:6px">Last price check: ${ago(it.last_checked)}</div>
     </div>
     <div id="edit-slot"></div>
+    ${it.candidates.length ? chatPanel(it.id, true) : ""}
 
     <div class="card">
       <div class="row"><b>Refine the search</b><span class="muted small">Tell the AI what you liked or didn't – declined products and their reasons are sent along automatically.</span></div>
@@ -224,6 +226,7 @@ async function viewItem(id) {
   };
   $("#edit-item").onclick = () => editItemForm(it);
   bindCandidateActions(it);
+  mountChats();
 }
 
 function editItemForm(it) {
@@ -267,6 +270,7 @@ function candCard(c, it) {
       <div class="row between">
         <h3><a href="${esc(c.link.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)}</a> ${verdict ? `<span class="pill ${verdict}">${verdict.toUpperCase()}</span>` : ""}</h3>
         <div class="row">
+          ${c.status !== "declined" ? `<button data-act="ask" title="Ask the AI about this product">💬</button>` : ""}
           ${c.status === "pending" ? `<button class="ok" data-act="approve">✓ Approve</button><button class="bad" data-act="decline">✕ Decline</button>` : ""}
           ${c.status === "approved" ? `<button data-act="check">↻ Check</button><button data-act="advise">🤖 Advice</button><button data-act="reset" title="Back to review">↩</button>` : ""}
           ${c.status === "declined" ? `<span class="muted small">${esc(c.decline_reason)}</span><button data-act="reset">↩ Undo</button>` : ""}
@@ -345,6 +349,11 @@ function bindCandidateActions(it) {
     const cid = card.dataset.cid;
     card.querySelectorAll("[data-act]").forEach((b) => (b.onclick = async () => {
       const act = b.dataset.act;
+      if (act === "ask") {
+        const title = card.querySelector("h3 a").textContent;
+        askAbout(it.id, `Why did you pick ${title}? How does it compare to the other candidates for what I need it for?`);
+        return;
+      }
       if (act === "decline") {
         const reason = prompt("Why not? (helps the AI refine the next search)", "");
         if (reason === null) return;
@@ -376,6 +385,121 @@ function bindCandidateActions(it) {
   });
 }
 
+// ------------------------------------------------------------------ review chat
+const openChats = new Set();      // item ids whose chat panel is expanded (survives re-renders)
+const chatDrafts = {};            // unsent text per item
+
+const SUGGESTIONS = [
+  "Why did you pick these products?",
+  "What are the main differences between them?",
+  "Which one would you buy for my use case, and why?",
+  "Are there cheaper alternatives that are almost as good?",
+];
+
+function md(text) {
+  // tiny, safe markdown: **bold**, `code`, "- " bullet runs, paragraphs
+  const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  const bullet = /^\s*(?:[-*•]|\d+[.)]) /;
+  return String(text || "").split(/\n{2,}/).map((block) => {
+    let html = "", para = [], items = [];
+    const flush = () => {
+      if (para.length) html += `<p>${para.map(inline).join("<br>")}</p>`;
+      if (items.length) html += `<ul>${items.map((l) => `<li>${inline(l)}</li>`).join("")}</ul>`;
+      para = []; items = [];
+    };
+    for (const line of block.split("\n")) {
+      if (bullet.test(line)) { if (para.length) flush(); items.push(line.replace(bullet, "")); }
+      else { if (items.length) flush(); para.push(line); }
+    }
+    flush();
+    return html;
+  }).join("");
+}
+
+function chatPanel(itemId, open) {
+  return `<details class="card chat" data-chat="${itemId}" ${open ? "open" : ""}>
+    <summary><b>💬 Ask the AI about these suggestions</b> <span class="muted small" data-chat-count></span></summary>
+    <div class="chat-log" data-chat-log><div class="muted small">Loading…</div></div>
+    <div class="chat-suggest" data-chat-suggest></div>
+    <form class="chat-form" data-chat-form>
+      <textarea rows="2" placeholder="Why this one? What's the difference between A and B? Show me lighter options…  (Enter = send, Shift+Enter = new line)"></textarea>
+      <div class="col"><button class="primary">Send</button><button type="button" data-chat-clear class="small" title="Delete this conversation">Clear</button></div>
+    </form>
+  </details>`;
+}
+
+function mountChats() {
+  document.querySelectorAll("[data-chat]").forEach((panel) => {
+    const id = Number(panel.dataset.chat);
+    const ta = panel.querySelector("textarea");
+    ta.value = chatDrafts[id] || "";
+    ta.oninput = () => (chatDrafts[id] = ta.value);
+    ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); panel.querySelector("[data-chat-form]").requestSubmit(); } };
+    panel.ontoggle = () => { panel.open ? openChats.add(id) : openChats.delete(id); if (panel.open) loadChat(panel); };
+    panel.querySelector("[data-chat-form]").onsubmit = async (e) => {
+      e.preventDefault();
+      const message = ta.value.trim();
+      if (!message) return;
+      await api(`/items/${id}/chat`, { body: { message } });
+      ta.value = ""; chatDrafts[id] = "";
+      loadChat(panel);
+    };
+    panel.querySelector("[data-chat-clear]").onclick = async () => {
+      if (!confirm("Delete this conversation? The next research run will no longer see it.")) return;
+      await api(`/items/${id}/chat`, { method: "DELETE" });
+      loadChat(panel);
+    };
+    loadChat(panel);
+  });
+}
+
+async function loadChat(panel) {
+  const id = Number(panel.dataset.chat);
+  const data = await api(`/items/${id}/chat`);
+  const log = panel.querySelector("[data-chat-log]");
+  const n = data.messages.filter((m) => m.role !== "event").length;
+  panel.querySelector("[data-chat-count]").textContent = n ? `(${n} messages)` : "";
+  if (!panel.open) return;
+  log.innerHTML = data.messages.map((m) => {
+    if (m.role === "event") return `<div class="chat-event">${esc(m.content)} <span>${ago(m.created_at)}</span></div>`;
+    const acts = (m.actions || []).map((a, i) => `<button class="${a.applied ? "" : "primary"} small" data-chat-act="${m.id}:${i}" ${a.applied ? "disabled" : ""}
+        title="${esc(a.feedback || a.reason || "")}">${a.applied ? "✓ " : ""}${esc(a.label || ACTION_LABEL[a.type] || a.type)}</button>`).join("");
+    return `<div class="msg ${m.role} ${m.error ? "error" : ""}">${m.role === "user" ? esc(m.content).replace(/\n/g, "<br>") : md(m.content)}
+      ${acts ? `<div class="row" style="margin-top:6px">${acts}</div>` : ""}</div>`;
+  }).join("") + (data.pending ? `<div class="msg assistant"><span class="spin">⟳</span> thinking… <span class="muted small">(can take a minute with web search)</span></div>` : "")
+    || `<div class="muted small">${data.ai ? "Ask anything about the suggested products. The conversation is kept for this item and the AI takes it into account when you search again." : "Configure an AI provider in Settings to chat."}</div>`;
+  log.scrollTop = log.scrollHeight;
+  const sug = panel.querySelector("[data-chat-suggest]");
+  sug.innerHTML = !data.messages.length && data.ai ? SUGGESTIONS.map((q) => `<button type="button" class="chip">${esc(q)}</button>`).join("") : "";
+  sug.querySelectorAll(".chip").forEach((b) => (b.onclick = () => { const ta = panel.querySelector("textarea"); ta.value = b.textContent; panel.querySelector("[data-chat-form]").requestSubmit(); }));
+  panel.querySelector("[data-chat-form] button.primary").disabled = data.pending || !data.ai;
+  log.querySelectorAll("[data-chat-act]").forEach((b) => (b.onclick = async () => {
+    const [mid, idx] = b.dataset.chatAct.split(":");
+    b.disabled = true;
+    try {
+      const a = await api(`/items/${id}/chat/${mid}/actions/${idx}`, { body: {} });
+      toast(a.type === "refine" ? "New research started – results appear live" : "Done");
+    } catch (_) { b.disabled = false; }
+    loadChat(panel);
+  }));
+}
+
+const ACTION_LABEL = { refine: "🔎 Search again with this", approve: "✓ Approve", decline: "✕ Decline", set_target: "🎯 Set target price" };
+
+function refreshChat(itemId) {
+  document.querySelectorAll(`[data-chat="${itemId}"]`).forEach((p) => loadChat(p));
+}
+
+function askAbout(itemId, question) {
+  const panel = document.querySelector(`[data-chat="${itemId}"]`);
+  if (!panel) return;
+  panel.open = true; openChats.add(itemId);
+  const ta = panel.querySelector("textarea");
+  ta.value = question; chatDrafts[itemId] = question;
+  panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  ta.focus();
+}
+
 // ------------------------------------------------------------------ review (all pending)
 async function viewReview() {
   const items = (await api("/items")).filter((i) => i.counts.pending || i.researching);
@@ -386,9 +510,11 @@ async function viewReview() {
   const details = await Promise.all(items.map((i) => api("/items/" + i.id)));
   $("#view").innerHTML = `<h1>Review AI suggestions</h1>` + details.map((it) => `
     <h2><a href="#/item/${it.id}">${esc(it.name)}</a> ${statusPill(it)} <span class="muted small">${budget(it.price_min, it.price_max, it.currency)}</span></h2>
+    ${chatPanel(it.id, openChats.has(it.id))}
     ${it.candidates.filter((c) => c.status === "pending").map((c) => candCard(c, it)).join("") || '<div class="card muted">Researching…</div>'}
     <div class="row small"><a href="#/item/${it.id}">Refine the search for this item →</a></div>`).join("");
   details.forEach((it) => bindCandidateActions(it));
+  mountChats();
 }
 
 // ------------------------------------------------------------------ tracking overview

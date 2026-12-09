@@ -6,7 +6,7 @@ import logging
 
 from sqlmodel import Session, delete, select
 
-from . import ai, events
+from . import ai, chat, events
 from . import search as websearch
 from .db import session_scope
 from .models import Candidate, CandidateStatus, Item, ItemStatus, Offer, PricePoint, utcnow
@@ -136,6 +136,7 @@ async def run_research(item_id: int) -> None:
                 s.add(item)
                 s.commit()
         events.publish("item", id=item_id)
+        chat.note(item_id, f"Research failed: {type(e).__name__}: {e}")
     finally:
         _running.discard(item_id)
 
@@ -156,7 +157,10 @@ async def _run(item_id: int) -> None:
         cands = s.exec(select(Candidate).where(Candidate.item_id == item_id)).all()
         declined = [c for c in cands if c.status == CandidateStatus.DECLINED]
         approved = [c for c in cands if c.status == CandidateStatus.APPROVED]
+        conversation = chat.conversation_for_research(s, item_id)
+        feedback = item.feedback
     events.publish("item", id=item_id, status="researching")
+    chat.note(item_id, "Research re-run started" + (f" with: {feedback}" if feedback else "") + ".")
 
     notes: list[str] = []
     if ai.is_configured():
@@ -166,7 +170,7 @@ async def _run(item_id: int) -> None:
                 hint = await websearch.research_context(item)
             except Exception as e:  # noqa: BLE001
                 notes.append(f"web search: {e}")
-        data = await ai.research(item, declined, approved, extra_hint=hint)
+        data = await ai.research(item, declined, approved, extra_hint=hint, conversation=conversation)
     else:
         # Works without AI: one candidate from the item name, prices from comparison sites.
         notes.append("No AI key configured: searched comparison sites for the item name only.")
@@ -181,6 +185,7 @@ async def _run(item_id: int) -> None:
         s.commit()
 
     known = {c.title.lower() for c in declined + approved}
+    new_titles: list[str] = []
     for raw in data["candidates"][:8]:
         if not isinstance(raw, dict) or not raw.get("title"):
             continue
@@ -198,6 +203,7 @@ async def _run(item_id: int) -> None:
             s.add(cand)
             s.commit()
             s.refresh(cand)
+        new_titles.append(cand.title)
         events.publish("item", id=item_id)
 
         # 1) verify the shop links the AI found
@@ -244,3 +250,4 @@ async def _run(item_id: int) -> None:
         s.add(item)
         s.commit()
     events.publish("item", id=item_id, status="review")
+    chat.note(item_id, "Research finished. New candidates: " + (", ".join(new_titles) or "none") + ".")

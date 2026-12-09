@@ -15,7 +15,7 @@ PRICES = {"shop": 300.0}
 
 
 def fake_ai(monkeypatch):
-    async def research_fn(item, declined, approved, extra_hint=""):
+    async def research_fn(item, declined, approved, extra_hint="", **kw):
         return {"summary": "Two good options.", "candidates": [
             {"title": "Sony WH-1000XM5", "search_query": "Sony WH-1000XM5", "reasoning": "best ANC",
              "pros": ["ANC", "comfort"], "cons": ["price"], "est_price_low": 250, "est_price_high": 350,
@@ -98,7 +98,7 @@ async def test_full_flow(monkeypatch):
     with session_scope() as s:
         alerts = s.exec(select(Alert).where(Alert.kind == "target_hit")).all()
         assert any("255" in a.title for a in alerts)
-        shop = s.exec(select(Offer).where(Offer.url == "https://shop.example/xm5")).first()
+        shop = s.exec(select(Offer).where(Offer.candidate_id == sony["id"], Offer.url == "https://shop.example/xm5")).first()
         assert [p.price for p in s.exec(select(PricePoint).where(PricePoint.offer_id == shop.id))] == [300.0, 255.0]
 
     # same check again must not duplicate the alert
@@ -114,7 +114,7 @@ async def test_full_flow(monkeypatch):
     # refine: re-research keeps declined, sends it to the AI
     seen = {}
 
-    async def research_fn2(item, declined, approved, extra_hint=""):
+    async def research_fn2(item, declined, approved, extra_hint="", **kw):
         seen["declined"] = [(c.title, c.decline_reason) for c in declined]
         seen["feedback"] = item.feedback
         return {"candidates": [{"title": "Sennheiser Momentum 4", "offers": []}]}

@@ -158,3 +158,15 @@ class SaleDeal(SQLModel, table=True):
     active: bool = True
     first_seen: datetime = Field(default_factory=utcnow)
     last_seen: datetime = Field(default_factory=utcnow)
+
+
+class ChatMessage(SQLModel, table=True):
+    """Review chat with the AI about an item's research (kept per item, fed into the next research run)."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    item_id: int = Field(foreign_key="item.id", index=True)
+    role: str                      # user | assistant | event (app note, e.g. "research re-run")
+    content: str
+    actions: str = "[]"            # JSON list of suggested actions (assistant only)
+    error: bool = False
+    created_at: datetime = Field(default_factory=utcnow)

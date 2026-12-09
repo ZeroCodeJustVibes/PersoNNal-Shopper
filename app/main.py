@@ -16,11 +16,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlmodel import Session, delete, select
 
-from . import ai, events, notify, research, sales, tracker
+from . import ai, chat, events, notify, research, sales, tracker
 from . import search as websearch
 from .config import EDITABLE_SETTINGS, env, get_setting
 from .db import get_session, init_db, write_setting
-from .models import (Alert, Candidate, CandidateStatus, Item, ItemStatus, Offer, PricePoint, SaleDeal,
+from .models import (Alert, Candidate, CandidateStatus, ChatMessage, Item, ItemStatus, Offer, PricePoint, SaleDeal,
                      SaleWatch, utcnow)
 from .links import primary_link
 from .pricing import candidate_stats, effective_price
@@ -126,6 +126,10 @@ class ItemPatch(BaseModel):
 
 class ResearchIn(BaseModel):
     feedback: str = ""
+
+
+class ChatIn(BaseModel):
+    message: str
 
 
 class DeclineIn(BaseModel):
@@ -252,6 +256,7 @@ def delete_item(item_id: int, s: Session = Depends(get_session)):
             s.exec(delete(Offer).where(Offer.id.in_(offer_ids)))
         s.exec(delete(Candidate).where(Candidate.id.in_(cand_ids)))
     s.exec(delete(Alert).where(Alert.item_id == item_id))
+    s.exec(delete(ChatMessage).where(ChatMessage.item_id == item_id))
     s.delete(item)
     s.commit()
     events.publish("item", id=item_id, deleted=True)
@@ -261,13 +266,83 @@ def delete_item(item_id: int, s: Session = Depends(get_session)):
 @app.post("/api/items/{item_id}/research")
 def start_research(item_id: int, body: ResearchIn, s: Session = Depends(get_session)):
     item = _get(s, Item, item_id)
-    if research.is_running(item_id):
+    _start_research(s, item, body.feedback)
+    return {"ok": True}
+
+
+def _start_research(s: Session, item: Item, feedback: str) -> None:
+    if research.is_running(item.id):
         raise HTTPException(409, "research already running")
-    item.feedback = body.feedback.strip()
+    item.feedback = feedback.strip()
     s.add(item)
     s.commit()
-    spawn(research.run_research(item_id))
+    spawn(research.run_research(item.id))
+
+
+# ------------------------------------------------------------------ review chat
+
+@app.get("/api/items/{item_id}/chat")
+def get_chat(item_id: int, s: Session = Depends(get_session)):
+    _get(s, Item, item_id)
+    return {"messages": [chat.as_dict(m) for m in chat.messages(s, item_id)], "pending": chat.is_pending(item_id),
+            "ai": ai.is_configured()}
+
+
+@app.post("/api/items/{item_id}/chat")
+def post_chat(item_id: int, body: ChatIn, s: Session = Depends(get_session)):
+    _get(s, Item, item_id)
+    text = body.message.strip()
+    if not text:
+        raise HTTPException(400, "empty message")
+    if not ai.is_configured():
+        raise HTTPException(400, "AI is not configured (Settings)")
+    if chat.is_pending(item_id):
+        raise HTTPException(409, "the AI is still answering the previous message")
+    m = chat.add(s, item_id, "user", text[:4000])
+    events.publish("chat", item_id=item_id)
+    spawn(chat.reply(item_id))
+    return chat.as_dict(m)
+
+
+@app.delete("/api/items/{item_id}/chat")
+def clear_chat(item_id: int, s: Session = Depends(get_session)):
+    _get(s, Item, item_id)
+    s.exec(delete(ChatMessage).where(ChatMessage.item_id == item_id))
+    s.commit()
+    events.publish("chat", item_id=item_id)
     return {"ok": True}
+
+
+@app.post("/api/items/{item_id}/chat/{mid}/actions/{idx}")
+def apply_chat_action(item_id: int, mid: int, idx: int, s: Session = Depends(get_session)):
+    item = _get(s, Item, item_id)
+    msg = _get(s, ChatMessage, mid)
+    acts = chat.as_dict(msg)["actions"]
+    if msg.item_id != item_id or not 0 <= idx < len(acts):
+        raise HTTPException(404, "action not found")
+    a = acts[idx]
+    if a.get("applied"):
+        raise HTTPException(409, "already applied")
+    if a["type"] == "refine":
+        _start_research(s, item, a["feedback"])
+    else:
+        c = _get(s, Candidate, a["candidate_id"])
+        if c.item_id != item_id:
+            raise HTTPException(404, "candidate not found")
+        if a["type"] == "approve":
+            _set_status(s, c, CandidateStatus.APPROVED)
+            spawn(tracker.check_candidate(c.id))
+        elif a["type"] == "decline":
+            _set_status(s, c, CandidateStatus.DECLINED, str(a.get("reason") or "").strip())
+        elif a["type"] == "set_target":
+            c.target_price = a["target_price"]
+            s.add(c)
+            s.commit()
+            events.publish("candidate", id=c.id, item_id=item_id)
+    done = chat.mark_applied(s, msg, idx)
+    chat.add(s, item_id, "event", f"User applied: {a.get('label') or a['type']}.")
+    events.publish("chat", item_id=item_id)
+    return done
 
 
 @app.post("/api/items/{item_id}/check")

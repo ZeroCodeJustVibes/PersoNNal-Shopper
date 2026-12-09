@@ -19,15 +19,47 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser, LexborNode as Node
 
-from .base import detect_currency, fetch, json_ld_blocks, parse_price, walk
+from .base import FetchError, detect_currency, fetch, json_ld_blocks, parse_price, walk
 
 # Presets for shops the user asked for. URLs are editable in the UI in case a shop moves its sale page.
 PRESETS = [
     {"name": "Bergzeit", "url": "https://www.bergzeit.ch/sale/", "page_param": "page"},
     {"name": "Bergfreunde", "url": "https://www.bergfreunde.ch/sale/", "page_param": "page"},
-    {"name": "Transa", "url": "https://www.transa.ch/de/sale/", "page_param": "page"},
-    {"name": "Bächli Bergsport", "url": "https://www.baechli-bergsport.ch/de/sale", "page_param": "page"},
+    {"name": "Transa", "url": "https://www.transa.ch/de/c/sale/", "page_param": "page"},
+    # Bächli calls it "Outlet"; pages are zero-based (?Page=0, 1, ...)
+    {"name": "Bächli Bergsport", "url": "https://www.baechli-bergsport.ch/de/outlet/filter?Page=0", "page_param": "Page:0"},
+    {"name": "Bächli Preissenkung", "url": "https://www.baechli-bergsport.ch/de/preissenkung", "page_param": "page"},
 ]
+
+# preset URLs that shops have moved; existing watches are updated automatically
+MOVED = {
+    "https://www.transa.ch/de/sale/": ("https://www.transa.ch/de/c/sale/", "page"),
+    "https://www.baechli-bergsport.ch/de/sale": ("https://www.baechli-bergsport.ch/de/outlet/filter?Page=0", "Page:0"),
+}
+
+SALE_WORDS = {"sale": 5, "outlet": 5, "preissenkung": 4, "reduziert": 3, "soldes": 3, "angebote": 2,
+              "aktion": 2, "aktionen": 2, "deals": 2, "prozente": 2, "promo": 1}
+
+
+def find_sale_link(html: str, base_url: str) -> Optional[str]:
+    """The shop's sale/outlet page, from the links on its homepage (same host only)."""
+    host = urlparse(base_url).hostname
+    best: tuple[float, str] | None = None
+    for a in HTMLParser(html).css("a[href]"):
+        href = urljoin(base_url, a.attributes.get("href") or "")
+        u = urlparse(href)
+        if u.hostname != host or u.scheme not in ("http", "https"):
+            continue
+        words = re.findall(r"[a-zäöü]+", f"{u.path} {a.text(strip=True)}".lower())
+        score = max((SALE_WORDS.get(w, 0) for w in words), default=0)
+        if not score:
+            continue
+        depth = len([x for x in u.path.split("/") if x])
+        score -= 0.5 * depth + (2 if u.query else 0)   # the overview, not a sub-category or filter
+        cand = urlunparse(u._replace(fragment=""))
+        if best is None or score > best[0]:
+            best = (score, cand)
+    return best[1] if best else None
 
 
 @dataclass
@@ -56,10 +88,13 @@ class SaleItem:
 # ------------------------------------------------------------------ helpers
 
 def page_url(url: str, page: int, param: str) -> str:
+    """URL of result page `page` (1-based). `param` may carry the shop's first page number: "Page:0"."""
     if page <= 1 or not param:
         return url
+    name, _, first = param.partition(":")
+    value = page - 1 + (int(first) if first.strip().isdigit() else 1)
     u = urlparse(url)
-    q = [(k, v) for k, v in parse_qsl(u.query) if k != param] + [(param, str(page))]
+    q = [(k, v) for k, v in parse_qsl(u.query) if k != name] + [(name, str(value))]
     return urlunparse(u._replace(query=urlencode(q)))
 
 
@@ -332,18 +367,38 @@ def parse_sale_page(html: str, base: str, default_currency: str = "") -> list[Sa
     return list(dedup.values())
 
 
+BROWSER_HINT = "uv sync --extra js && uv run playwright install chromium"
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/131.0.0.0 Safari/537.36")
+
+
+def browser_available() -> bool:
+    try:
+        import playwright  # type: ignore  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 async def fetch_html(url: str, render_js: bool = False) -> str:
     if not render_js:
         return await fetch(url)
     try:
         from playwright.async_api import async_playwright  # type: ignore
     except ImportError as e:
-        raise RuntimeError("JavaScript rendering needs Playwright: uv sync --extra js && uv run playwright install chromium") from e
+        raise RuntimeError(f"JavaScript rendering needs Playwright: {BROWSER_HINT}") from e
     async with async_playwright() as p:
-        browser = await p.chromium.launch()
+        browser = await p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
         try:
-            page = await browser.new_page(locale="de-CH")
-            await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            page = await browser.new_page(locale="de-CH", user_agent=BROWSER_UA)
+            resp = await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            if resp is not None and resp.status in (404, 410):
+                raise FetchError(f"{urlparse(url).hostname}: HTTP {resp.status}", status=resp.status)
+            if resp is not None and resp.status in (401, 403, 429):
+                await page.wait_for_timeout(6000)  # bot checks often resolve themselves in a real browser
+                if any(x in (await page.content()).lower() for x in ("captcha", "challenge-platform", "access denied")):
+                    raise FetchError(f"{urlparse(url).hostname} blocks automated browsers too (HTTP {resp.status})",
+                                     blocked=True, status=resp.status)
             await page.wait_for_timeout(2500)
             for _ in range(4):  # trigger lazy loading
                 await page.mouse.wheel(0, 4000)

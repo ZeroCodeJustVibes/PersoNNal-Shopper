@@ -18,9 +18,17 @@ Watches shop **sale/outlet pages** (presets: Bergzeit, Bergfreunde, Transa, Bäc
 
 Deals at or above the relevance threshold (default 60) trigger an alert: one grouped Telegram/ntfy message per shop and scan. You're notified again only if the discount grows by 10+ points. Each deal can be dismissed, or tracked with **+ Track**, which adds it to an existing item or as a new item and starts price tracking. Without an AI key, deals are matched to item names by keyword.
 
-The sale-page parser tries embedded JSON first (JSON-LD `StrikethroughPrice`, `__NEXT_DATA__`, `application/json`, `data-product` attributes), then HTML product tiles (`<del>`/`<s>`, `old/strike/uvp/regular` price classes, `-30%` badges). It follows pagination (`?page=N`, configurable) up to *N* pages. If a shop renders its listing only with JavaScript, enable **render JS** for that shop (needs `uv sync --extra js && uv run playwright install chromium`).
+The sale-page parser tries embedded JSON first (JSON-LD `StrikethroughPrice`, `__NEXT_DATA__`, `application/json`, `data-product` attributes), then HTML product tiles (`<del>`/`<s>`, `old/strike/uvp/regular` price classes, `-30%` badges). It follows pagination (`?page=N`) up to *N* pages. For shops that count pages from 0, write the parameter as `Page:0`.
 
-> The preset URLs could not be verified while this was built. If a shop shows an error or finds 0 deals, open its sale page in your browser and paste the exact URL.
+**Self-healing scans**
+- **Sale page moved (HTTP 404):** the shop's homepage is searched for its sale/outlet link, and the watch is updated. Preset URLs that shops have changed are corrected automatically.
+- **Blocked (HTTP 403) or no products found:** the page is retried in a real headless browser, and the watch remembers that setting. Some shops (e.g. Bergfreunde) refuse plain requests, and some (e.g. Bergzeit) load their products with JavaScript. Both need the optional browser add-on, installed once:
+  ```bash
+  uv sync --extra js && uv run playwright install chromium
+  ```
+  If a shop also blocks the browser, the error says so. Running at home (not on a server) helps, since many bot walls block datacenter IPs.
+
+Bächli Bergsport has no "sale" page; the presets watch its **Outlet** and **Preissenkung** pages. Outlet discounts there are often only 10–20 %, so lower the minimum discount for it if you want to see them.
 
 ## Quick start
 

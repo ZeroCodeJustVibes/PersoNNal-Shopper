@@ -10,8 +10,10 @@ from . import ai, events, notify
 from .config import get_setting
 from .db import session_scope
 from .models import Alert, Item, ItemStatus, SaleDeal, SaleWatch, utcnow
+from urllib.parse import urlparse
+
 from .sources.base import FetchError, host_of, tokens
-from .sources.sales import SaleItem, scan
+from .sources.sales import MOVED, BROWSER_HINT, SaleItem, browser_available, fetch_html, find_sale_link, scan
 
 log = logging.getLogger("shopper.sales")
 _active: set[int] = set()
@@ -81,21 +83,103 @@ async def check_watch(watch_id: int) -> dict:
         _active.discard(watch_id)
 
 
+EMPTY = "No discounted products recognised on the page (JS-only, new layout, or nothing on sale right now)."
+
+
+async def _homepage_sale_url(url: str, render_js: bool) -> str | None:
+    """Sale page moved (404): look for the current one on the shop's homepage."""
+    u = urlparse(url)
+    first = next((x for x in u.path.split("/") if x), "")
+    roots = [f"{u.scheme}://{u.netloc}/{first}/"] if len(first) == 2 else []  # language prefix like /de/
+    roots.append(f"{u.scheme}://{u.netloc}/")
+    for root in roots:
+        try:
+            html = await fetch_html(root, render_js)
+        except Exception as e:  # noqa: BLE001
+            log.debug("homepage %s: %s", root, e)
+            continue
+        found = find_sale_link(html, root)
+        if found and found.rstrip("/") != url.rstrip("/"):
+            return found
+    return None
+
+
+async def scan_watch(url: str, page_param: str, max_pages: int, render_js: bool) -> tuple[list[SaleItem], str, dict]:
+    """Scan with self-healing: moved sale page -> find it on the homepage; blocked or empty -> real browser.
+    Returns (items, error, changes to store on the watch, with a "note" for the user)."""
+    changes: dict = {}
+    notes: list[str] = []
+    cur = get_setting("default_currency")
+
+    async def attempt(u: str, js: bool) -> list[SaleItem]:
+        return await scan(u, page_param=page_param, max_pages=max_pages, render_js=js, default_currency=cur)
+
+    try:
+        try:
+            found = await attempt(url, render_js)
+        except FetchError as e:
+            if e.status not in (404, 410):
+                raise
+            new = await _homepage_sale_url(url, render_js)
+            if not new:
+                raise FetchError(f"{e} – the sale page moved and no sale/outlet link was found on the homepage. "
+                                 "Edit the URL.", status=e.status) from e
+            changes.update(url=new, page_param="page")
+            page_param = "page"
+            notes.append(f"Sale page moved, now using {new}")
+            url = new
+            found = await attempt(url, render_js)
+        error = "" if found else EMPTY
+    except (FetchError, RuntimeError) as e:
+        found, error = [], str(e)
+    except Exception as e:  # noqa: BLE001
+        log.exception("sale scan failed for %s", url)
+        found, error = [], f"{type(e).__name__}: {e}"
+
+    blocked = error and (error == EMPTY or "refused" in error or "403" in error or "blocked" in error.lower()
+                         or "bot" in error.lower())
+    if blocked and not render_js:
+        if browser_available():
+            try:
+                found = await attempt(url, True)
+                if found:
+                    changes["render_js"] = True
+                    notes.append("plain requests were blocked or empty; switched to a real browser")
+                    error = ""
+                else:
+                    error = EMPTY + " (also with a real browser)"
+            except Exception as e:  # noqa: BLE001
+                error = f"{error} | with a real browser: {e}"
+        else:
+            error += f" Install the browser add-on to retry like a real visitor: {BROWSER_HINT}"
+    if notes:
+        changes["note"] = "; ".join(notes)
+    return found, error, changes
+
+
 async def _check_watch(watch_id: int) -> dict:
     with session_scope() as s:
         w = s.get(SaleWatch, watch_id)
         if not w:
             return {}
+        if w.url in MOVED:  # preset URL the shop has changed since
+            w.url, w.page_param = MOVED[w.url]
+            s.add(w)
+            s.commit()
+        url, page_param, max_pages, render_js = w.url, w.page_param, w.max_pages, w.render_js
     events.publish("sales", watch_id=watch_id, state="running")
-    try:
-        found: list[SaleItem] = await scan(w.url, page_param=w.page_param, max_pages=w.max_pages,
-                                           render_js=w.render_js, default_currency=get_setting("default_currency"))
-        error = "" if found else "No discounted products recognised on the page (blocked, JS-only or new layout? Try 'render JavaScript')."
-    except (FetchError, RuntimeError) as e:
-        found, error = [], str(e)
-    except Exception as e:  # noqa: BLE001
-        log.exception("sale scan failed for %s", w.url)
-        found, error = [], f"{type(e).__name__}: {e}"
+    found, error, changes = await scan_watch(url, page_param, max_pages, render_js)
+    note = changes.pop("note", "")
+    if changes:
+        with session_scope() as s:
+            w = s.get(SaleWatch, watch_id)
+            for k, v in changes.items():
+                setattr(w, k, v)
+            s.add(w)
+            s.commit()
+    if note:
+        log.info("sale watch %s: %s", watch_id, note)
+        error = f"ℹ️ {note}" + (f" | {error}" if error else "")
 
     to_rate: list[int] = []
     now = utcnow()
